@@ -1,5 +1,7 @@
 # Graviteam Tactics: Mius-Front — Live Trench Digging Mod
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Mid-battle **2-Stage Infantry Trench Digging** for **Graviteam Tactics: Mius-Front** — works **standalone in Single-Player** and **automatically syncs deterministically in 2-Player Co-op** when installed alongside [gtmf-coop](https://github.com/propst-design/gtmf-coop)!
 
 Zero vanilla game files are modified.
@@ -43,3 +45,9 @@ build.bat
 
 ## Uninstall
 Run `uninstall_trench.bat` or delete `winmm.dll` and `gtmf_trench.ini` from your game folder.
+
+---
+
+## License
+
+This project is open source under the [MIT License](LICENSE). Community mod, not affiliated with Graviteam.
