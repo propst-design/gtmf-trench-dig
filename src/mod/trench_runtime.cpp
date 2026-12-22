@@ -36,7 +36,6 @@ constexpr size_t    OBJMAN_VT_SIM_TICK_MARK  = 0x220;
 const GtmfCoopHostApiV1* g_coop_api = nullptr;
 std::atomic<bool>        g_attached_coop{false};
 std::atomic<bool>        g_standalone_hooks{false};
-std::atomic<bool>        g_pending_dig_req{false};
 bool                     g_alt_d_prev = false;
 
 // INI configuration (gtmf_trench.ini)
@@ -52,16 +51,6 @@ void load_trench_config() {
     if (s2 < 5 || s2 > 300) s2 = 45;
     g_cfg_s1_sec = static_cast<uint32_t>(s1);
     g_cfg_s2_sec = static_cast<uint32_t>(s2);
-    trench::set_config({g_cfg_enabled, g_cfg_s1_sec, g_cfg_s2_sec});
-}
-
-void save_trench_config() {
-    char num[16];
-    WritePrivateProfileStringA("trench", "enabled", g_cfg_enabled ? "1" : "0", ".\\gtmf_trench.ini");
-    snprintf(num, sizeof(num), "%u", g_cfg_s1_sec);
-    WritePrivateProfileStringA("trench", "stage1_sec", num, ".\\gtmf_trench.ini");
-    snprintf(num, sizeof(num), "%u", g_cfg_s2_sec);
-    WritePrivateProfileStringA("trench", "stage2_sec", num, ".\\gtmf_trench.ini");
     trench::set_config({g_cfg_enabled, g_cfg_s1_sec, g_cfg_s2_sec});
 }
 
@@ -170,7 +159,7 @@ void cb_battle_init(uintptr_t adv_game_base) {
 }
 
 void cb_frame_update(void* intereff, bool battle_started, bool /*coop_active*/, bool menu_open, bool win_focused) {
-    bool dig_req = g_pending_dig_req.exchange(false);
+    bool dig_req = false;
     if (win_focused && !menu_open) {
         bool alt   = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
         bool key_d = alt && ((GetAsyncKeyState('D') & 0x8000) != 0);
@@ -198,45 +187,6 @@ void cb_committed_event(void* intereff, const uint8_t* data, uint32_t len) {
     if (intereff && trench::is_trench_event(data, len)) {
         trench::apply_committed_event(intereff, data, len);
     }
-}
-
-float cb_render_battle_tab(const GtmfOverlayDrawV1* d, float cx, float cy, float cw, float a,
-                           bool is_tacgame, bool battle_started) {
-    if (!d) return 0.0f;
-    const float h = 68.0f;
-    d->push_rect(cx, cy, cw, h, 0.08f, 0.10f, 0.09f, 0.92f * a);
-    d->push_border(cx, cy, cw, h, 1.0f, 0.34f, 0.40f, 0.30f, 0.85f * a);
-    auto tr_snap = trench::get_hud_snapshot();
-    char hdr[96];
-    snprintf(hdr, sizeof(hdr), "INFANTRY TRENCHING (ALT+D)  |  ACTIVE: %u  BUILT: %u",
-             tr_snap.active_count, tr_snap.completed_count);
-    d->push_text(cx + 12.0f, cy + 8.0f, 1.12f, hdr, 0.72f, 0.78f, 0.66f, a);
-
-    bool can_dig = is_tacgame && battle_started;
-    if (d->ui_button(cx + 10.0f, cy + 27.0f, 188.0f, 32.0f, "DIG TRENCH (ALT+D)", 1.18f,
-                     0.94f, 0.76f, 0.28f, tr_snap.active_count > 0, !can_dig, a)) {
-        g_pending_dig_req.store(true);
-        d->close_menu();
-        return h;
-    }
-    float tpx = cx + 208.0f;
-    float tpw = (cw - 218.0f - 12.0f) / 3.0f;
-    if (d->ui_button(tpx, cy + 27.0f, tpw, 32.0f, "FAST 15/30s", 1.08f,
-                     0.32f, 0.88f, 0.44f, g_cfg_s1_sec == 15 && g_cfg_s2_sec == 30, false, a)) {
-        g_cfg_s1_sec = 15; g_cfg_s2_sec = 30; save_trench_config();
-        d->show_toast("TRENCH SPEED: FAST (15s FOXHOLES / +30s FULL)");
-    }
-    if (d->ui_button(tpx + tpw + 6.0f, cy + 27.0f, tpw, 32.0f, "STD 25/45s", 1.08f,
-                     0.32f, 0.88f, 0.44f, g_cfg_s1_sec == 25 && g_cfg_s2_sec == 45, false, a)) {
-        g_cfg_s1_sec = 25; g_cfg_s2_sec = 45; save_trench_config();
-        d->show_toast("TRENCH SPEED: STANDARD (25s FOXHOLES / +45s FULL)");
-    }
-    if (d->ui_button(tpx + (tpw + 6.0f) * 2.0f, cy + 27.0f, tpw, 32.0f, "REAL 45/90s", 1.08f,
-                     0.32f, 0.88f, 0.44f, g_cfg_s1_sec == 45 && g_cfg_s2_sec == 90, false, a)) {
-        g_cfg_s1_sec = 45; g_cfg_s2_sec = 90; save_trench_config();
-        d->show_toast("TRENCH SPEED: REALISTIC (45s FOXHOLES / +90s FULL)");
-    }
-    return h;
 }
 
 // =========================================================================
@@ -603,9 +553,14 @@ void install_standalone(HMODULE h_interf, HMODULE h_game, HMODULE h_main, HMODUL
     hook::install_inline(g_hk_ctrltimer_tick,
                          reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(h_main) + RVA_MAIN_CTRLTIMER_TICK),
                          reinterpret_cast<void*>(&Detour_CtrltimerTick), 14);
-    hook::install_inline(g_hk_pre_present,
-                         reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(h_rend) + RVA_BASIC_RENDER_PRESENT),
-                         reinterpret_cast<void*>(&Detour_PrePresent), 18);
+    auto* pre_present_target = reinterpret_cast<uint8_t*>(h_rend) + RVA_BASIC_RENDER_PRESENT;
+    static const uint8_t kExpectedPrePresent[11] = {0x48,0x8B,0xC4, 0x57, 0x48,0x81,0xEC,0x90,0x03,0x00,0x00};
+    if (memcmp(pre_present_target, kExpectedPrePresent, sizeof(kExpectedPrePresent)) == 0) {
+        hook::install_inline(g_hk_pre_present, pre_present_target,
+                             reinterpret_cast<void*>(&Detour_PrePresent), 18);
+    } else {
+        LOG_WARN("Standalone D3D11 overlay skipped: basic_render+0x86680 prologue mismatch");
+    }
     g_standalone_hooks.store(true);
     LOG_INFO("gtmf-trench-dig installed in STANDALONE Single-Player mode (Alt+D active!)");
 }
@@ -638,10 +593,10 @@ bool try_attach_coop() {
     cb.on_sim_tick             = &cb_sim_tick;
     cb.on_committed_event      = &cb_committed_event;
     cb.on_render_world_overlay = &render_trench_world_overlay;
-    cb.on_render_battle_tab    = &cb_render_battle_tab;
+    cb.on_render_battle_tab    = nullptr;
     if (api->register_plugin(&cb)) {
         g_attached_coop.store(true);
-        LOG_INFO("gtmf-trench-dig attached to gtmf-coop Host ABI v1 (Co-op lockstep sync + F6 menu active!)");
+        LOG_INFO("gtmf-trench-dig attached to gtmf-coop Host ABI v1 (silent lockstep sync active)");
         return true;
     }
     return false;

@@ -15,21 +15,21 @@ Zero vanilla game files are modified.
 - **Diegetic 3D Tactical UI**: Ground-projected facing chevron, 2-stage segmented progress bar (`DIG 1/2 FOXHOLES` -> `DIG 2/2 TRENCH`), stage completion banners, and validation toasts (detects existing trenches, obstructed cells, or squad moving >11m away).
 - **Standalone + Co-op Seamless Compatibility**:
   - Ships as `winmm.dll` (zero collision with `gtmf-coop`'s `dinput8.dll`).
-  - When `gtmf-coop` is installed, automatically attaches to `gtmf_coop_get_plugin_api()` for lockstep-synced digging across both players and adds `DIG TRENCH (ALT+D)` + speed presets (`FAST` / `STD` / `REAL`) to the `F6 -> BATTLE` menu.
-  - When installed solo, runs cleanly in Single-Player with its own lightweight D3D11 overlay.
+  - Completely independent in Single-Player with its own lightweight D3D11 overlay, config (`gtmf_trench.ini`), and logs (`gtmf_trench_dig\logs\`).
+  - When `gtmf-coop` is also installed, silently attaches to `gtmf_coop_get_plugin_api()` under the hood so digging syncs deterministically in 2-Player Co-op without hook collisions or altering Co-op's UI.
 
 ---
 
 ## Install (Ready-to-Play Release)
-1. Download **`gtmf-trench-dig-v0.1.0.zip`** from the [Releases](../../releases) page.
+1. Download **`gtmf-trench-dig-v0.1.1.zip`** from the [Releases](../../releases) page.
 2. Extract `winmm.dll` and `gtmf_trench.ini` directly into your **`Graviteam Tactics Mius-Front`** folder (next to `starter_x64.exe`).
 3. Launch the game normally from Steam!
 
 ## Controls
 - **`Alt + D`**: Start (or cancel) 2-stage trench digging for your currently selected friendly infantry squad(s) during Battle Phase.
-- **`F6 -> BATTLE`** *(when `gtmf-coop` is also installed)*: Click `DIG TRENCH (ALT+D)` or switch dig speed presets (`FAST 15/30s`, `STD 25/45s`, `REAL 45/90s`).
 
 ## Configuration (`gtmf_trench.ini`)
+Edit `gtmf_trench.ini` in your game root to toggle the mod or tune dig speed (e.g., Fast `15`/`30`, Standard `25`/`45`, Realistic `45`/`90`):
 ```ini
 [trench]
 enabled=1
@@ -43,8 +43,9 @@ Requires Visual Studio 2019+ x64 Build Tools (`ml64.exe`, `cl.exe`):
 build.bat
 ```
 
-## Uninstall
-Run `uninstall_trench.bat` or delete `winmm.dll` and `gtmf_trench.ini` from your game folder.
+## Logs & Uninstall
+- **Logs**: Written to `gtmf_trench_dig\logs\`.
+- **Uninstall**: Run `uninstall_trench.bat` or delete `winmm.dll` and `gtmf_trench.ini` from your game folder.
 
 ---
 

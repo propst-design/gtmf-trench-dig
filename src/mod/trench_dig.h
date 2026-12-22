@@ -74,7 +74,7 @@ void reset_battle_state();
 void set_config(const TrenchConfig& cfg);
 TrenchConfig get_config();
 
-// Player command entry point (callable from Alt+D hotkey or F6 menu button).
+// Player command entry point (callable from Alt+D hotkey).
 // Validates selected friendly infantry squads & terrain cells, then either:
 //   - Co-op lockstep active: emits TrenchDigEvent(s) through LockstepManager::on_local_order_captured
 //   - Offline SP: queues TrenchDigEvent(s) for deterministic SP sim tick execution

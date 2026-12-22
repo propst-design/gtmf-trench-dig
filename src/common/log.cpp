@@ -20,13 +20,14 @@ void init(const char* prefix, int slot) {
     auto slash = dir.find_last_of("\\/");
     if (slash != std::string::npos) dir.resize(slash);
 
-    std::string log_dir = dir + "\\gtmf_coop\\logs";
-    CreateDirectoryA((dir + "\\gtmf_coop").c_str(), nullptr);
+    std::string log_dir = dir + "\\gtmf_trench_dig\\logs";
+    CreateDirectoryA((dir + "\\gtmf_trench_dig").c_str(), nullptr);
     CreateDirectoryA(log_dir.c_str(), nullptr);
 
+    (void)slot;
     char filename[MAX_PATH] = {};
-    snprintf(filename, sizeof(filename), "%s\\%s_slot%d_pid%lu.log",
-             log_dir.c_str(), prefix, slot, GetCurrentProcessId());
+    snprintf(filename, sizeof(filename), "%s\\%s_pid%lu.log",
+             log_dir.c_str(), prefix, GetCurrentProcessId());
     g_log_file = _fsopen(filename, "w", _SH_DENYNO);
     if (g_log_file) {
         setvbuf(g_log_file, nullptr, _IONBF, 0);

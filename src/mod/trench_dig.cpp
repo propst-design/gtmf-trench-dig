@@ -784,7 +784,7 @@ void drain_local_sp_events(void* intereff) {
 int request_dig_for_selected(void* intereff, bool battle_started) {
     TrenchConfig cfg = get_config();
     if (!cfg.enabled) {
-        set_toast("TRENCH DIGGING DISABLED IN F6 MENU", true);
+        set_toast("TRENCH DIGGING DISABLED IN GTMF_TRENCH.INI", true);
         return 0;
     }
     if (!intereff) return 0;
