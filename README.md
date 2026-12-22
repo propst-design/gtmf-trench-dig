@@ -21,7 +21,7 @@ Zero vanilla game files are modified.
 ---
 
 ## Install (Ready-to-Play Release)
-1. Download **`gtmf-trench-dig-v0.1.1.zip`** from the [Releases](../../releases) page.
+1. Download **`gtmf-trench-dig-v0.1.2.zip`** from the [Releases](../../releases) page.
 2. Extract `winmm.dll` and `gtmf_trench.ini` directly into your **`Graviteam Tactics Mius-Front`** folder (next to `starter_x64.exe`).
 3. Launch the game normally from Steam!
 

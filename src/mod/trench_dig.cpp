@@ -348,9 +348,25 @@ static bool seh_query_cell(void* trencher, uint32_t unit_handle, float wx, float
     }
 }
 
-// Detect ANY pre-existing trench (pre-battle, operational carryover, enemy, or previously carved)
-// by querying i_trencher's native 48x48 spatial slot grid (verified in adv_game!0x18DEF2..0x18E145).
-static bool seh_has_existing_trench(void* trencher, float wx, float wz, float radius_m) {
+// Detect ANY pre-existing trench (pre-battle, operational carryover, enemy, map-baked, or previously carved)
+// by querying i_trencher's native 48x48 spatial slot grid (verified in adv_game!0x18DEF2..0x18E145,
+// 0x18D280, 0x196490, 0x189BA0, and 0x1C85A0).
+//
+// IMPORTANT: i_trencher's 48x48 grid holds ALL AI cover slots on the map, not just trenches:
+//   - Natural map cover (trees, bushes, ditches, ridges; adv_game!0x196490): sflags=1 (bit 1 clear), prio=1.1f
+//   - Shell craters (adv_game!0x189BA0):                                    sflags=3, prio=1.5f, is_omni=1.0f
+//   - Building / house slots (adv_game!0x195570):                           obj_id (+0x54) != 0xFFFFFFFF
+//   - Carved trenches (adv_game!0x187DD0):                                  sflags=3, obj_id=-1, prio=3.0f, cell_idx (+0x50) = exact cell
+//   - Map-baked trench_pos (adv_game!0x1C85A0):                             sflags=3, obj_id=-1, prio=5.0f, cell_idx (+0x50) = 0xFFFF
+struct ExistingTrenchHit {
+    uint32_t sflags    = 0;
+    uint16_t slot_cell = 0xFFFFu;
+    float    prio      = 0.0f;
+    float    dist_m    = 0.0f;
+};
+
+static bool seh_has_existing_trench(void* trencher, uint32_t target_poly, uint32_t target_cell_idx,
+                                    float wx, float wy, float wz, ExistingTrenchHit* out_hit) {
     __try {
         if (!trencher) return false;
         const uintptr_t base = reinterpret_cast<uintptr_t>(trencher);
@@ -371,7 +387,17 @@ static bool seh_has_existing_trench(void* trencher, float wx, float wz, float ra
         if (gx < 0) gx = 0; else if (gx >= 48) gx = 47;
         if (gz < 0) gz = 0; else if (gz >= 48) gz = 47;
 
-        const float r2 = radius_m * radius_m;
+        void* land = *reinterpret_cast<void**>(base + TRENCHER_OFF_LANDBASE);
+        void* plc  = *reinterpret_cast<void**>(base + TRENCHER_OFF_PLCMAP);
+        using GetPoly_t = uint32_t(__fastcall*)(void*, const float*);
+        using GetCell_t = const uint32_t*(__fastcall*)(void*, const float*, uint32_t*);
+        GetPoly_t get_poly = land ? reinterpret_cast<GetPoly_t>((*reinterpret_cast<void***>(land))[0x38 / 8]) : nullptr;
+        GetCell_t get_cell = plc  ? reinterpret_cast<GetCell_t>((*reinterpret_cast<void***>(plc))[0x40 / 8])  : nullptr;
+
+        const uint16_t target_cell16 = static_cast<uint16_t>(target_cell_idx & 0xFFFFu);
+        constexpr float kCellDiagSq  = 48.0f * 48.0f; // 32m cell diagonal is ~45.3m (separates polygons 1024m+ apart)
+        constexpr float kDirectHitSq = 6.0f * 6.0f;   // direct overlap with a map-baked trench_pos slot
+
         for (int dz = -1; dz <= 1; ++dz) {
             int nz = gz + dz;
             if (nz < 0 || nz >= 48) continue;
@@ -386,12 +412,57 @@ static bool seh_has_existing_trench(void* trencher, float wx, float wz, float ra
 
                 for (uint32_t i = 0; i < count; ++i) {
                     const uint8_t* s = slots + static_cast<size_t>(i) * 0x70;
+
+                    // Require active (bit 0), dug/entrenched (bit 1), and not disabled/collapsed (bit 2 clear).
+                    // Rejects all natural terrain cover slots (trees, bushes, ditches, ridges) which have sflags == 1.
                     uint32_t sflags = *reinterpret_cast<const uint32_t*>(s + 0x68);
-                    if ((sflags & 1u) == 0) continue; // inactive slot
+                    if ((sflags & 0x07u) != 0x03u) continue;
+
+                    // Reject building/house cover slots (which carry a valid object/building ID instead of -1).
+                    uint32_t obj_id = *reinterpret_cast<const uint32_t*>(s + 0x54);
+                    if (obj_id != 0xFFFFFFFFu) continue;
+
+                    // Reject shell craters (prio=1.5f) and ambient cover (1.0f..1.1f).
+                    // Real trenches have prio=3.0f (carved) or prio=5.0f (map-baked trench_pos).
+                    float prio = *reinterpret_cast<const float*>(s + 0x60);
+                    if (!std::isfinite(prio) || prio < 2.5f) continue;
+
                     const float* sp = reinterpret_cast<const float*>(s + 0x00);
+                    if (!std::isfinite(sp[0]) || !std::isfinite(sp[2])) continue;
                     float ddx = sp[0] - wx;
                     float ddz = sp[2] - wz;
-                    if ((ddx * ddx + ddz * ddz) < r2) {
+                    float d2  = ddx * ddx + ddz * ddz;
+                    if (d2 >= kCellDiagSq) continue;
+
+                    uint16_t slot_cell = *reinterpret_cast<const uint16_t*>(s + 0x50);
+                    bool matched = false;
+                    if (slot_cell != 0xFFFFu) {
+                        // Carved trench: exact per-cell match (allows digging continuous lines in adjacent empty cells!)
+                        matched = (slot_cell == target_cell16);
+                    } else {
+                        // Map-baked trench_pos: block if standing directly on it or if it lies in the target cell.
+                        if (d2 < kDirectHitSq) {
+                            matched = true;
+                        } else if (get_poly && get_cell) {
+                            alignas(16) float spos[4] = {sp[0], wy, sp[2], 0.0f};
+                            uint32_t sp_poly = get_poly(land, spos);
+                            if (sp_poly == target_poly) {
+                                uint32_t sp_cell = 0xFFFFFFFFu;
+                                const uint32_t* cf = get_cell(plc, spos, &sp_cell);
+                                if (cf && sp_cell == target_cell_idx) {
+                                    matched = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if (matched) {
+                        if (out_hit) {
+                            out_hit->sflags    = sflags;
+                            out_hit->slot_cell = slot_cell;
+                            out_hit->prio      = prio;
+                            out_hit->dist_m    = sqrtf(d2);
+                        }
                         return true;
                     }
                 }
@@ -856,12 +927,13 @@ int request_dig_for_selected(void* intereff, bool battle_started) {
                 continue;
             }
 
-            // Block digging on top of pre-existing trenches (battle-start / operational carryover / enemy trenches),
+            // Block digging on top of pre-existing trenches (battle-start / operational carryover / enemy / map-baked),
             // while still allowing a squad to resume Stage 2 on a Stage 1 foxhole cell we carved earlier.
             bool is_own_stage1 = (crit != g_cell_records.end() && crit->second.stage == 1);
-            if (!is_own_stage1 && seh_has_existing_trench(trencher, sq.cx, sq.cz, 16.0f)) {
-                LOG_INFO("[TRENCH] Pre-existing trench detected near unit=0x%08X pos=(%.1f,%.1f,%.1f) poly=%u cell=%u",
-                         uh, sq.cx, sq.cy, sq.cz, cq.poly_num, cq.cell_idx);
+            ExistingTrenchHit hit{};
+            if (!is_own_stage1 && seh_has_existing_trench(trencher, cq.poly_num, cq.cell_idx, sq.cx, sq.cy, sq.cz, &hit)) {
+                LOG_INFO("[TRENCH] Pre-existing trench detected near unit=0x%08X pos=(%.1f,%.1f,%.1f) poly=%u cell=%u (slot_cell=0x%04X prio=%.1f flags=0x%X dist=%.1fm)",
+                         uh, sq.cx, sq.cy, sq.cz, cq.poly_num, cq.cell_idx, hit.slot_cell, hit.prio, hit.sflags, hit.dist_m);
                 already_dug++;
                 continue;
             }
