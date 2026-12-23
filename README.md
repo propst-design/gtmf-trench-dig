@@ -9,10 +9,11 @@ Zero vanilla game files are modified.
 ---
 
 ## Features
-- **2-Stage Real Terrain Carving**:
-  - **Stage 1 (Hasty Foxholes — default 25s)**: Infantry squads dig individual foxholes using the engine's native terrain heightmap & trench slot system.
-  - **Stage 2 (Full Prepared Trench — default +45s)**: Squads continue deepening and connecting their foxholes into a full squad fighting trench facing their current orientation.
-- **Diegetic 3D Tactical UI**: Ground-projected facing chevron, 2-stage segmented progress bar (`DIG 1/2 FOXHOLES` -> `DIG 2/2 TRENCH`), stage completion banners, and validation toasts (detects existing trenches, obstructed cells, or squad moving >11m away).
+- **Combat Engineering (`v0.2.0`)**:
+  - **Infantry 2-Stage Real Terrain Carving**: Stage 1 hasty foxholes (`type 8`, default `25s`) -> Stage 2 full squad trench (`type 0`, default `+45s`).
+  - **AT / Field Gun / Mortar / MG Emplacements**: Crewed weapons dig their native gun-pit emplacement (`type 1/2/3/7/9`, single-stage, default `120s`).
+  - **Armored Vehicle Hull-Down Scrapes**: Tanks, SPGs, and APCs dig native hull-down revetments (`type 4/5/6`, single-stage, default `150s`).
+- **Diegetic 3D Tactical UI**: Ground-projected facing chevron, distinct progress bars & completion flashes (`FOXHOLES READY`, `TRENCH COMPLETE`, `GUN PIT READY`, `HULL-DOWN READY`), and validation toasts.
 - **Standalone + Co-op Seamless Compatibility**:
   - Ships as `winmm.dll` (zero collision with `gtmf-coop`'s `dinput8.dll`).
   - Completely independent in Single-Player with its own lightweight D3D11 overlay, config (`gtmf_trench.ini`), and logs (`gtmf_trench_dig\logs\`).
@@ -21,7 +22,7 @@ Zero vanilla game files are modified.
 ---
 
 ## Install (Ready-to-Play Release)
-1. Download **`gtmf-trench-dig-v0.1.2.zip`** from the [Releases](../../releases) page.
+1. Download **`gtmf-trench-dig-v0.2.0.zip`** from the [Releases](../../releases) page (or install via **GTMF Mod Manager**).
 2. Extract `winmm.dll` and `gtmf_trench.ini` directly into your **`Graviteam Tactics Mius-Front`** folder (next to `starter_x64.exe`).
 3. Launch the game normally from Steam!
 

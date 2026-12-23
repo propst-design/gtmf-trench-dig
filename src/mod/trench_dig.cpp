@@ -1,4 +1,5 @@
 #include "trench_dig.h"
+#include "trench_logic.h"
 #include "../common/log.h"
 
 #ifndef NOMINMAX
@@ -47,13 +48,14 @@ struct DigJob {
     uint32_t unit_handle = 0;
     uint32_t poly_num    = 0;
     uint32_t cell_idx    = 0;
+    DigClass dig_class   = DigClass::Infantry;
     uint8_t  dir8        = 0;
     uint8_t  stage1_type = 8;
     uint8_t  stage2_type = 0;
-    uint8_t  stage       = 1; // 1 = digging hasty foxholes, 2 = deepening to full trench
+    uint8_t  stage       = 1; // 1 = digging stage 1 (or single-stage), 2 = deepening to full trench
     uint32_t elapsed_ms  = 0;
     uint32_t s1_ms       = 25000;
-    uint32_t s2_ms       = 45000;
+    uint32_t s2_ms       = 45000; // 0 for single-stage gun pit / vehicle hull-down scrape
     uint32_t check_acc_ms = 0;
     float    anchor_x    = 0.0f;
     float    anchor_y    = 0.0f;
@@ -66,7 +68,8 @@ struct DigJob {
 
 struct CompletedFlash {
     uint32_t unit_handle = 0;
-    uint8_t  stage_done  = 1; // 1 = Stage 1 foxholes ready, 2 = Stage 2 full trench complete
+    DigClass dig_class   = DigClass::Infantry;
+    uint8_t  stage_done  = 1; // 1 = Stage 1 foxholes ready, 2 = full position complete
     float    x = 0.0f, y = 0.0f, z = 0.0f;
     float    fwd_x = 0.0f, fwd_z = 1.0f;
     uint64_t created_ms = 0;
@@ -248,11 +251,40 @@ static bool seh_query_squad(void* trencher, uint32_t unit_handle, uint32_t playe
         out->is_friendly = (side == player_side);
 
         void* veh_or_gun = *reinterpret_cast<void**>(du + 0x40);
+        if (!veh_or_gun) veh_or_gun = *reinterpret_cast<void**>(du + 0x3B0);
         out->is_infantry = (veh_or_gun == nullptr);
 
         uint32_t flags3a8 = *reinterpret_cast<uint32_t*>(du + 0x3A8);
         out->cfg_tr_type = *reinterpret_cast<uint32_t*>(du + 0x390);
         uint32_t du_cnt  = *reinterpret_cast<uint32_t*>(du + 0x414);
+
+        using GetVec_t  = const float*(__fastcall*)(void*);
+        using IsAlive_t = uint8_t(__fastcall*)(void*);
+
+        // Crewed AT/field guns & armored vehicles use chassis/carriage pos & facing directly
+        if (veh_or_gun != nullptr) {
+            auto vvt = *reinterpret_cast<void***>(veh_or_gun);
+            auto is_ok = reinterpret_cast<IsAlive_t>(vvt[0xD0 / 8]);
+            if (is_ok(veh_or_gun) && ((flags3a8 & 1u) != 0 || du_cnt > 0)) {
+                const float* p = reinterpret_cast<GetVec_t>(vvt[0x58 / 8])(veh_or_gun);
+                const float* d = reinterpret_cast<GetVec_t>(vvt[0x48 / 8])(veh_or_gun);
+                if (p && std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2])) {
+                    out->is_alive = true;
+                    out->soldier_cnt = 1;
+                    out->cx = p[0];
+                    out->cy = p[1];
+                    out->cz = p[2];
+                    if (d && std::isfinite(d[0]) && std::isfinite(d[2])) {
+                        float flen = sqrtf(d[0] * d[0] + d[2] * d[2]);
+                        if (flen > 1e-4f) {
+                            out->fx = d[0] / flen;
+                            out->fz = d[2] / flen;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
 
         // Fetch live squad soldiers via i_divisions->vt[0x60](unit_handle, 1, 0) (verified in adv_game!0x186FA3)
         auto get_members = reinterpret_cast<GetMembers_t>(dvt[0x60 / 8]);
@@ -262,9 +294,6 @@ static bool seh_query_squad(void* trencher, uint32_t unit_handle, uint32_t playe
         void* const* ptrs = *reinterpret_cast<void* const* const*>(marr);
         uint32_t cnt = *reinterpret_cast<const uint32_t*>(reinterpret_cast<uintptr_t>(marr) + 0x0C);
         if (!ptrs || cnt == 0 || cnt > 256) return true;
-
-        using GetVec_t  = const float*(__fastcall*)(void*);
-        using IsAlive_t = uint8_t(__fastcall*)(void*);
 
         float sx = 0.0f, sy = 0.0f, sz = 0.0f;
         float dfx = 0.0f, dfz = 0.0f;
@@ -696,12 +725,7 @@ static bool execute_stage2_carve(void* intereff, void* trencher, DigJob& job) {
     if (job.has_s1_delta && job.s1_delta.size() == 4096) {
         uint16_t cur[4096] = {};
         if (seh_rw_heightmap_patch(trencher, ag, job.poly_num, job.cell_idx, cur, false)) {
-            for (size_t i = 0; i < 4096; ++i) {
-                int32_t restored = static_cast<int32_t>(cur[i]) - static_cast<int32_t>(job.s1_delta[i]);
-                if (restored < 0) restored = 0;
-                if (restored > 65535) restored = 65535;
-                cur[i] = static_cast<uint16_t>(restored);
-            }
+            apply_stage1_delta_subtract(cur, job.s1_delta.data());
             seh_rw_heightmap_patch(trencher, ag, job.poly_num, job.cell_idx, cur, true);
         }
     }
@@ -751,11 +775,14 @@ static void apply_event_internal(void* intereff, const TrenchDigEvent& ev) {
             }
         }
 
+        DigClass dcls = dig_class_from_event(ev.stage1_type, ev.s2_ms);
+        bool single_stage = (ev.s2_ms == 0u);
+
         uint64_t ckey = make_cell_key(ev.poly_num, ev.cell_idx);
         auto crit = g_cell_records.find(ckey);
-        if (crit != g_cell_records.end() && crit->second.stage >= 2) {
-            LOG_INFO("[TRENCH] Cell poly=%u cell=%u already has full trench; ignoring 0x%08X",
-                     ev.poly_num, ev.cell_idx, ev.unit_handle);
+        if (crit != g_cell_records.end() && (crit->second.stage >= 2 || (single_stage && crit->second.stage >= 1))) {
+            LOG_INFO("[TRENCH] Cell poly=%u cell=%u already dug (stage=%u); ignoring 0x%08X",
+                     ev.poly_num, ev.cell_idx, crit->second.stage, ev.unit_handle);
             return;
         }
 
@@ -763,11 +790,12 @@ static void apply_event_internal(void* intereff, const TrenchDigEvent& ev) {
         job.unit_handle = ev.unit_handle;
         job.poly_num    = ev.poly_num;
         job.cell_idx    = ev.cell_idx;
+        job.dig_class   = dcls;
         job.dir8        = ev.dir8 & 7u;
         job.stage1_type = ev.stage1_type < 16 ? ev.stage1_type : 8u;
         job.stage2_type = ev.stage2_type < 16 ? ev.stage2_type : 0u;
-        if (crit != g_cell_records.end() && crit->second.stage == 1) {
-            // Resume directly into Stage 2 using saved Stage 1 heightmap delta!
+        if (!single_stage && crit != g_cell_records.end() && crit->second.stage == 1) {
+            // Resume directly into Stage 2 using saved Stage 1 heightmap delta (infantry only)!
             job.stage        = 2;
             job.has_s1_delta = (crit->second.s1_delta.size() == 4096);
             job.s1_delta     = crit->second.s1_delta;
@@ -776,7 +804,7 @@ static void apply_event_internal(void* intereff, const TrenchDigEvent& ev) {
         }
         job.elapsed_ms  = 0;
         job.s1_ms       = ev.s1_ms >= 3000 ? ev.s1_ms : 25000;
-        job.s2_ms       = ev.s2_ms >= 3000 ? ev.s2_ms : 45000;
+        job.s2_ms       = single_stage ? 0u : (ev.s2_ms >= 3000 ? ev.s2_ms : 45000);
         job.anchor_x    = ev.anchor_x;
         job.anchor_y    = ev.anchor_y;
         job.anchor_z    = ev.anchor_z;
@@ -785,9 +813,9 @@ static void apply_event_internal(void* intereff, const TrenchDigEvent& ev) {
 
         uint8_t start_stage = job.stage;
         g_active_jobs[ev.unit_handle] = std::move(job);
-        LOG_INFO("[TRENCH] Started %s for unit=0x%08X at (%.1f,%.1f,%.1f) poly=%u cell=%u dir8=%u types=%u->%u dur=%u/%ums",
-                 start_stage == 2 ? "Stage 2 upgrade" : "2-stage dig",
-                 ev.unit_handle, ev.anchor_x, ev.anchor_y, ev.anchor_z,
+        LOG_INFO("[TRENCH] Started %s (class=%u) for unit=0x%08X at (%.1f,%.1f,%.1f) poly=%u cell=%u dir8=%u types=%u->%u dur=%u/%ums",
+                 single_stage ? "single-stage dig" : (start_stage == 2 ? "Stage 2 upgrade" : "2-stage dig"),
+                 static_cast<unsigned>(dcls), ev.unit_handle, ev.anchor_x, ev.anchor_y, ev.anchor_z,
                  ev.poly_num, ev.cell_idx, ev.dir8, ev.stage1_type, ev.stage2_type, ev.s1_ms, ev.s2_ms);
     }
 }
@@ -816,9 +844,13 @@ void reset_battle_state() {
 
 void set_config(const TrenchConfig& cfg) {
     std::lock_guard<std::mutex> lk(g_mtx);
-    g_cfg.enabled = cfg.enabled;
-    g_cfg.stage1_sec = (cfg.stage1_sec < 5) ? 5 : (cfg.stage1_sec > 300 ? 300 : cfg.stage1_sec);
-    g_cfg.stage2_sec = (cfg.stage2_sec < 5) ? 5 : (cfg.stage2_sec > 300 ? 300 : cfg.stage2_sec);
+    g_cfg.enabled                = cfg.enabled;
+    g_cfg.stage1_sec             = clamp_u32(cfg.stage1_sec, 5u, 300u);
+    g_cfg.stage2_sec             = clamp_u32(cfg.stage2_sec, 5u, 300u);
+    g_cfg.allow_gun_emplacements = cfg.allow_gun_emplacements;
+    g_cfg.gun_emplacement_sec    = clamp_u32(cfg.gun_emplacement_sec, 10u, 600u);
+    g_cfg.allow_vehicle_scrapes  = cfg.allow_vehicle_scrapes;
+    g_cfg.vehicle_scrape_sec     = clamp_u32(cfg.vehicle_scrape_sec, 10u, 600u);
 }
 
 TrenchConfig get_config() {
@@ -909,8 +941,10 @@ int request_dig_for_selected(void* intereff, bool battle_started) {
             SquadQuery sq{};
             if (!seh_query_squad(trencher, uh, player_side, &sq) || !sq.valid) continue;
             if (!sq.is_friendly) { non_friendly++; continue; }
-            if (!sq.is_infantry) { non_infantry++; continue; }
-            if (!sq.is_alive)    continue;
+            DigClass dcls = classify_dig_unit(!sq.is_infantry, sq.cfg_tr_type,
+                                              cfg.allow_gun_emplacements, cfg.allow_vehicle_scrapes);
+            if (dcls == DigClass::None) { non_infantry++; continue; }
+            if (!sq.is_alive) continue;
 
             CellQuery cq{};
             if (!seh_query_cell(trencher, uh, sq.cx, sq.cy, sq.cz, &cq) || !cq.valid || cq.blocked) {
@@ -922,14 +956,15 @@ int request_dig_for_selected(void* intereff, bool battle_started) {
 
             uint64_t ckey = make_cell_key(cq.poly_num, cq.cell_idx);
             auto crit = g_cell_records.find(ckey);
-            if (crit != g_cell_records.end() && crit->second.stage >= 2) {
+            if (crit != g_cell_records.end() &&
+                (crit->second.stage >= 2 || (dcls != DigClass::Infantry && crit->second.stage >= 1))) {
                 already_dug++;
                 continue;
             }
 
             // Block digging on top of pre-existing trenches (battle-start / operational carryover / enemy / map-baked),
-            // while still allowing a squad to resume Stage 2 on a Stage 1 foxhole cell we carved earlier.
-            bool is_own_stage1 = (crit != g_cell_records.end() && crit->second.stage == 1);
+            // while still allowing infantry to resume Stage 2 on a Stage 1 foxhole cell we carved earlier.
+            bool is_own_stage1 = (dcls == DigClass::Infantry && crit != g_cell_records.end() && crit->second.stage == 1);
             ExistingTrenchHit hit{};
             if (!is_own_stage1 && seh_has_existing_trench(trencher, cq.poly_num, cq.cell_idx, sq.cx, sq.cy, sq.cz, &hit)) {
                 LOG_INFO("[TRENCH] Pre-existing trench detected near unit=0x%08X pos=(%.1f,%.1f,%.1f) poly=%u cell=%u (slot_cell=0x%04X prio=%.1f flags=0x%X dist=%.1fm)",
@@ -954,14 +989,26 @@ int request_dig_for_selected(void* intereff, bool battle_started) {
             ev.magic       = TRENCH_EVENT_MAGIC;
             ev.action      = static_cast<uint8_t>(DigAction::StartOrToggle);
             ev.dir8        = dir8;
-            // Stage 1: hasty foxholes (type 8); Stage 2: full squad trench (type 0 if >=7 men, else deepened type 8)
-            ev.stage1_type = 8u;
-            ev.stage2_type = (sq.soldier_cnt >= 7) ? 0u : 8u;
+            if (dcls == DigClass::Infantry) {
+                // Stage 1: hasty foxholes (type 8); Stage 2: full squad trench (type 0 if >=7 men, else deepened type 8)
+                ev.stage1_type = 8u;
+                ev.stage2_type = (sq.soldier_cnt >= 7) ? 0u : 8u;
+                ev.s1_ms       = cfg.stage1_sec * 1000u;
+                ev.s2_ms       = cfg.stage2_sec * 1000u;
+            } else if (dcls == DigClass::GunEmplacement) {
+                ev.stage1_type = static_cast<uint8_t>(sq.cfg_tr_type);
+                ev.stage2_type = static_cast<uint8_t>(sq.cfg_tr_type);
+                ev.s1_ms       = cfg.gun_emplacement_sec * 1000u;
+                ev.s2_ms       = 0u;
+            } else {
+                ev.stage1_type = static_cast<uint8_t>(sq.cfg_tr_type);
+                ev.stage2_type = static_cast<uint8_t>(sq.cfg_tr_type);
+                ev.s1_ms       = cfg.vehicle_scrape_sec * 1000u;
+                ev.s2_ms       = 0u;
+            }
             ev.unit_handle = uh;
             ev.poly_num    = cq.poly_num;
             ev.cell_idx    = cq.cell_idx;
-            ev.s1_ms       = cfg.stage1_sec * 1000u;
-            ev.s2_ms       = cfg.stage2_sec * 1000u;
             ev.anchor_x    = sq.cx;
             ev.anchor_y    = sq.cy;
             ev.anchor_z    = sq.cz;
@@ -986,11 +1033,17 @@ int request_dig_for_selected(void* intereff, bool battle_started) {
         for (const auto& ev : to_start) dispatch(ev);
         char msg[96];
         if (to_start.size() == 1) {
-            snprintf(msg, sizeof(msg), "DIGGING IN (2-STAGE: %us FOXHOLES -> +%us TRENCH)",
-                     cfg.stage1_sec, cfg.stage2_sec);
+            DigClass dc = dig_class_from_event(to_start[0].stage1_type, to_start[0].s2_ms);
+            if (dc == DigClass::GunEmplacement) {
+                snprintf(msg, sizeof(msg), "DIGGING GUN EMPLACEMENT (%us)", cfg.gun_emplacement_sec);
+            } else if (dc == DigClass::VehicleScrape) {
+                snprintf(msg, sizeof(msg), "DIGGING HULL-DOWN POSITION (%us)", cfg.vehicle_scrape_sec);
+            } else {
+                snprintf(msg, sizeof(msg), "DIGGING IN (2-STAGE: %us FOXHOLES -> +%us TRENCH)",
+                         cfg.stage1_sec, cfg.stage2_sec);
+            }
         } else {
-            snprintf(msg, sizeof(msg), "%zu INFANTRY SQUADS DIGGING IN (%us / +%us)",
-                     to_start.size(), cfg.stage1_sec, cfg.stage2_sec);
+            snprintf(msg, sizeof(msg), "%zu UNITS DIGGING IN", to_start.size());
         }
         set_toast(msg, false);
         return static_cast<int>(to_start.size());
@@ -1016,11 +1069,11 @@ int request_dig_for_selected(void* intereff, bool battle_started) {
     } else if (blocked_cells > 0) {
         set_toast("CANNOT DIG HERE: OBSTRUCTED OR EXISTING TRENCH", true);
     } else if (non_infantry > 0) {
-        set_toast("ONLY INFANTRY SQUADS CAN DIG TRENCHES", true);
+        set_toast("UNIT TYPE CANNOT DIG OR DISABLED IN INI", true);
     } else if (non_friendly > 0) {
-        set_toast("SELECT FRIENDLY INFANTRY SQUADS", true);
+        set_toast("SELECT FRIENDLY UNITS", true);
     } else {
-        set_toast("NO ELIGIBLE INFANTRY SQUAD SELECTED", true);
+        set_toast("NO ELIGIBLE UNIT SELECTED", true);
     }
     return 0;
 }
@@ -1098,19 +1151,32 @@ void tick_sim(void* intereff, uint32_t phys_ms) {
         auto it = g_active_jobs.find(uh);
         if (it == g_active_jobs.end()) continue;
         if (ok) {
-            it->second.stage = 2;
-            it->second.elapsed_ms = 0;
-            it->second.has_s1_delta = job_copy.has_s1_delta;
-            it->second.s1_delta = job_copy.s1_delta;
             uint64_t ckey = make_cell_key(it->second.poly_num, it->second.cell_idx);
-            g_cell_records[ckey].stage = 1;
-            g_cell_records[ckey].s1_delta = std::move(job_copy.s1_delta);
-            g_flashes.push_back({uh, 1, it->second.anchor_x, it->second.anchor_y, it->second.anchor_z,
-                                 it->second.fwd_x, it->second.fwd_z, GetTickCount64()});
-            set_toast_locked("STAGE 1 FOXHOLES READY -- DEEPENING TO FULL TRENCH", false);
+            if (it->second.s2_ms == 0u) {
+                // Single-stage gun pit or vehicle hull-down scrape complete!
+                g_completed_count++;
+                g_cell_records[ckey].stage = 2;
+                g_cell_records[ckey].s1_delta.clear();
+                g_flashes.push_back({uh, it->second.dig_class, 2, it->second.anchor_x, it->second.anchor_y,
+                                     it->second.anchor_z, it->second.fwd_x, it->second.fwd_z, GetTickCount64()});
+                set_toast_locked(it->second.dig_class == DigClass::VehicleScrape
+                                 ? "HULL-DOWN POSITION COMPLETE!"
+                                 : "GUN EMPLACEMENT COMPLETE!", false);
+                g_active_jobs.erase(it);
+            } else {
+                it->second.stage = 2;
+                it->second.elapsed_ms = 0;
+                it->second.has_s1_delta = job_copy.has_s1_delta;
+                it->second.s1_delta = job_copy.s1_delta;
+                g_cell_records[ckey].stage = 1;
+                g_cell_records[ckey].s1_delta = std::move(job_copy.s1_delta);
+                g_flashes.push_back({uh, DigClass::Infantry, 1, it->second.anchor_x, it->second.anchor_y,
+                                     it->second.anchor_z, it->second.fwd_x, it->second.fwd_z, GetTickCount64()});
+                set_toast_locked("STAGE 1 FOXHOLES READY -- DEEPENING TO FULL TRENCH", false);
+            }
         } else {
             g_active_jobs.erase(it);
-            set_toast_locked("TRENCH DIGGING FAILED ON THIS CELL", true);
+            set_toast_locked("ENTRENCHING FAILED ON THIS CELL", true);
         }
     }
 
@@ -1133,7 +1199,7 @@ void tick_sim(void* intereff, uint32_t phys_ms) {
                 uint64_t ckey = make_cell_key(it->second.poly_num, it->second.cell_idx);
                 g_cell_records[ckey].stage = 2;
                 g_cell_records[ckey].s1_delta.clear();
-                g_flashes.push_back({uh, 2, it->second.anchor_x, it->second.anchor_y, it->second.anchor_z,
+                g_flashes.push_back({uh, DigClass::Infantry, 2, it->second.anchor_x, it->second.anchor_y, it->second.anchor_z,
                                      it->second.fwd_x, it->second.fwd_z, GetTickCount64()});
                 set_toast_locked("FULL TRENCH COMPLETE!", false);
             }
@@ -1161,6 +1227,7 @@ TrenchHudSnapshot get_hud_snapshot() {
         const DigJob& j = kv.second;
         TrenchVisualMarker m;
         m.unit_handle = j.unit_handle;
+        m.dig_class   = static_cast<uint8_t>(j.dig_class);
         m.stage       = j.stage;
         uint32_t cur_dur = (j.stage == 1) ? j.s1_ms : j.s2_ms;
         m.progress    = cur_dur > 0 ? (std::min)(1.0f, static_cast<float>(j.elapsed_ms) / static_cast<float>(cur_dur)) : 1.0f;
@@ -1181,6 +1248,7 @@ TrenchHudSnapshot get_hud_snapshot() {
         } else {
             TrenchVisualMarker m;
             m.unit_handle     = it->unit_handle;
+            m.dig_class       = static_cast<uint8_t>(it->dig_class);
             m.stage           = 3;
             m.stage_just_done = it->stage_done;
             m.flash_age_sec   = static_cast<float>(now - it->created_ms) / 1000.0f;

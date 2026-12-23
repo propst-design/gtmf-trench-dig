@@ -45,13 +45,21 @@ uint32_t g_cfg_s2_sec  = 45;
 
 void load_trench_config() {
     g_cfg_enabled = GetPrivateProfileIntA("trench", "enabled", 1, ".\\gtmf_trench.ini") != 0;
-    int s1 = GetPrivateProfileIntA("trench", "stage1_sec", 25, ".\\gtmf_trench.ini");
-    int s2 = GetPrivateProfileIntA("trench", "stage2_sec", 45, ".\\gtmf_trench.ini");
+    int s1   = GetPrivateProfileIntA("trench", "stage1_sec", 25, ".\\gtmf_trench.ini");
+    int s2   = GetPrivateProfileIntA("trench", "stage2_sec", 45, ".\\gtmf_trench.ini");
+    bool ag  = GetPrivateProfileIntA("trench", "allow_gun_emplacements", 1, ".\\gtmf_trench.ini") != 0;
+    int gs   = GetPrivateProfileIntA("trench", "gun_emplacement_sec", 120, ".\\gtmf_trench.ini");
+    bool av  = GetPrivateProfileIntA("trench", "allow_vehicle_scrapes", 1, ".\\gtmf_trench.ini") != 0;
+    int vs   = GetPrivateProfileIntA("trench", "vehicle_scrape_sec", 150, ".\\gtmf_trench.ini");
     if (s1 < 5 || s1 > 300) s1 = 25;
     if (s2 < 5 || s2 > 300) s2 = 45;
+    if (gs < 10 || gs > 600) gs = 120;
+    if (vs < 10 || vs > 600) vs = 150;
     g_cfg_s1_sec = static_cast<uint32_t>(s1);
     g_cfg_s2_sec = static_cast<uint32_t>(s2);
-    trench::set_config({g_cfg_enabled, g_cfg_s1_sec, g_cfg_s2_sec});
+    trench::set_config({g_cfg_enabled, g_cfg_s1_sec, g_cfg_s2_sec,
+                        ag, static_cast<uint32_t>(gs),
+                        av, static_cast<uint32_t>(vs)});
 }
 
 // =========================================================================
@@ -80,7 +88,10 @@ void render_trench_world_overlay(const GtmfOverlayDrawV1* d, bool is_tacgame) {
             if (p < 1.0f) {
                 d->push_ring(sx, sy + 6.0f, 10.0f + p * 26.0f, 2.0f, 24, ar, ag, ab, (1.0f - p) * 0.90f);
             }
-            const char* btxt = (m.stage_just_done == 1) ? "FOXHOLES READY (1/2)" : "TRENCH COMPLETE (2/2)";
+            const char* btxt = (m.stage_just_done == 1) ? "FOXHOLES READY (1/2)"
+                             : (m.dig_class == 2) ? "GUN PIT READY"
+                             : (m.dig_class == 3) ? "HULL-DOWN READY"
+                             : "TRENCH COMPLETE (2/2)";
             float by_off = (m.stage_just_done == 1) ? (-46.0f - m.flash_age_sec * 8.0f) : (-22.0f - m.flash_age_sec * 6.0f);
             float half_pill = static_cast<float>(strlen(btxt)) * 3.0f * 1.10f + 10.0f;
             float csx = (std::max)(half_pill + 6.0f, (std::min)(sw - half_pill - 6.0f, sx));
@@ -111,7 +122,13 @@ void render_trench_world_overlay(const GtmfOverlayDrawV1* d, bool is_tacgame) {
 
         char tag[64];
         int pct = static_cast<int>(m.progress * 100.0f + 0.5f);
-        if (m.stage == 1) {
+        if (m.dig_class == 2) {
+            ar = 0.96f; ag = 0.64f; ab = 0.24f;
+            snprintf(tag, sizeof(tag), "GUN PIT %d%% (%us)", pct, m.remaining_sec);
+        } else if (m.dig_class == 3) {
+            ar = 0.42f; ag = 0.78f; ab = 0.96f;
+            snprintf(tag, sizeof(tag), "HULL-DOWN %d%% (%us)", pct, m.remaining_sec);
+        } else if (m.stage == 1) {
             snprintf(tag, sizeof(tag), "DIG 1/2 FOXHOLES %d%% (%us)", pct, m.remaining_sec);
         } else {
             snprintf(tag, sizeof(tag), "DIG 2/2 TRENCH %d%% (%us)", pct, m.remaining_sec);
@@ -125,16 +142,21 @@ void render_trench_world_overlay(const GtmfOverlayDrawV1* d, bool is_tacgame) {
         float by = sy - 10.0f;
         d->push_rect(bx + 1.0f, by + 1.0f, bw, bh, 0.0f, 0.0f, 0.0f, 0.55f);
         d->push_rect(bx, by, bw, bh, 0.05f, 0.07f, 0.06f, 0.90f);
-        float half_w = (bw - 3.0f) * 0.5f;
-        if (m.stage == 1) {
-            float fill = half_w * m.progress;
-            if (fill > 0.5f) d->push_rect(bx + 1.0f, by + 1.0f, fill, bh - 2.0f, 0.94f, 0.76f, 0.28f, 0.96f);
+        if (m.dig_class == 2 || m.dig_class == 3) {
+            float fill = (bw - 2.0f) * m.progress;
+            if (fill > 0.5f) d->push_rect(bx + 1.0f, by + 1.0f, fill, bh - 2.0f, ar, ag, ab, 0.96f);
         } else {
-            d->push_rect(bx + 1.0f, by + 1.0f, half_w, bh - 2.0f, 0.94f, 0.76f, 0.28f, 0.96f);
-            float fill2 = half_w * m.progress;
-            if (fill2 > 0.5f) d->push_rect(bx + 2.0f + half_w, by + 1.0f, fill2, bh - 2.0f, 0.32f, 0.90f, 0.48f, 0.96f);
+            float half_w = (bw - 3.0f) * 0.5f;
+            if (m.stage == 1) {
+                float fill = half_w * m.progress;
+                if (fill > 0.5f) d->push_rect(bx + 1.0f, by + 1.0f, fill, bh - 2.0f, 0.94f, 0.76f, 0.28f, 0.96f);
+            } else {
+                d->push_rect(bx + 1.0f, by + 1.0f, half_w, bh - 2.0f, 0.94f, 0.76f, 0.28f, 0.96f);
+                float fill2 = half_w * m.progress;
+                if (fill2 > 0.5f) d->push_rect(bx + 2.0f + half_w, by + 1.0f, fill2, bh - 2.0f, 0.32f, 0.90f, 0.48f, 0.96f);
+            }
+            d->push_rect(bx + 1.0f + half_w, by, 1.0f, bh, 0.72f, 0.78f, 0.68f, 0.85f);
         }
-        d->push_rect(bx + 1.0f + half_w, by, 1.0f, bh, 0.72f, 0.78f, 0.68f, 0.85f);
         d->push_border(bx, by, bw, bh, 1.0f, ar, ag, ab, 0.65f);
     }
 

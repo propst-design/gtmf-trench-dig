@@ -35,15 +35,20 @@ struct TrenchDigEvent {
 #pragma pack(pop)
 
 struct TrenchConfig {
-    bool     enabled    = true;
-    uint32_t stage1_sec = 25; // Hasty foxholes
-    uint32_t stage2_sec = 45; // Full prepared trench (additional time after Stage 1)
+    bool     enabled                = true;
+    uint32_t stage1_sec             = 25;  // Hasty foxholes (infantry)
+    uint32_t stage2_sec             = 45;  // Full prepared trench (infantry, additional after Stage 1)
+    bool     allow_gun_emplacements = true;
+    uint32_t gun_emplacement_sec    = 120; // AT / field gun / mortar / MG pit (single-stage)
+    bool     allow_vehicle_scrapes  = true;
+    uint32_t vehicle_scrape_sec     = 150; // Vehicle hull-down scrape (single-stage)
 };
 
 // Renderable snapshot of an active or recently finished dig job for D3D11 diegetic UI
 struct TrenchVisualMarker {
     uint32_t unit_handle = 0;
-    uint8_t  stage       = 1;     // 1 = hasty foxholes, 2 = full trench, 3 = completed flash
+    uint8_t  dig_class   = 1;     // 1 = Infantry, 2 = GunEmplacement, 3 = VehicleScrape
+    uint8_t  stage       = 1;     // 1 = stage 1, 2 = stage 2, 3 = completed flash
     float    progress    = 0.0f;  // 0.0 .. 1.0 within current stage
     float    total_frac  = 0.0f;  // 0.0 .. 1.0 overall 2-stage progress
     float    x = 0.0f, y = 0.0f, z = 0.0f;
