@@ -1,6 +1,9 @@
 # Graviteam Tactics: Mius-Front — Live Trench Digging Mod
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) ![Status: Early WIP](https://img.shields.io/badge/Status-Early%20WIP-orange.svg)
+
+> [!WARNING]
+> **Early Work-in-Progress (WIP):** This mod is in active early development. Expect rough edges, bugs, and frequent changes as features are tested and refined. Please back up any important campaign saves before use and report issues on the [Issues](https://github.com/propst-design/gtmf-trench-dig/issues) page.
 
 Mid-battle **2-Stage Infantry Trench Digging** for **Graviteam Tactics: Mius-Front** — works **standalone in Single-Player** and **automatically syncs deterministically in 2-Player Co-op** when installed alongside [gtmf-coop](https://github.com/propst-design/gtmf-coop)!
 
