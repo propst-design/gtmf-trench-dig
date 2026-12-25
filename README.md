@@ -12,11 +12,11 @@ Zero vanilla game files are modified.
 ---
 
 ## Features
-- **Combat Engineering (`v0.3.0`)**:
+- **Combat Engineering (`v0.4.0`)**:
   - **Infantry 2-Stage Real Terrain Carving**: Stage 1 hasty foxholes (`type 8`, default `25s`) -> Stage 2 full squad trench (`type 0`, default `+45s`). If a squad cancels or moves after Stage 1, pressing `Alt + D` on that cell resumes Stage 2 deepening directly.
   - **AT / Field Gun / Mortar / MG Emplacements**: Crewed weapons dig their native gun-pit emplacement (`type 1/2/3/7/9`, single-stage, default `120s`).
   - **Armored Vehicle Hull-Down Scrapes**: Tanks, SPGs, and APCs dig native hull-down revetments (`type 4/5/6`, single-stage, default `150s`).
-- **Diegetic 3D Tactical UI**: Native antialiased GDI typography in Single-Player, ground-projected facing chevron, distinct progress bars & completion flashes (`FOXHOLES READY`, `TRENCH COMPLETE`, `GUN PIT READY`, `HULL-DOWN READY`), active-dig summary pill, and validation toasts.
+- **Diegetic 3D Tactical UI**: Native antialiased GDI typography in Single-Player, 3D ground-projected entrenchment footprint outlines (parapet bracket / gun-pit horseshoe / hull-down U-berm), facing chevron, distinct progress bars & completion flashes (`FOXHOLES READY`, `TRENCH COMPLETE`, `GUN PIT READY`, `HULL-DOWN READY`), zero-overlap bottom-center active-dig summary pill, and validation toasts.
 - **Standalone + Co-op & Plugin Coexistence**:
   - Ships as `winmm.dll` with safe inline hook chaining so it coexists cleanly in Single-Player alongside Universal Plugins such as `gtmf-tactical-qol`.
   - Completely independent in Single-Player with its own lightweight D3D11 overlay, config (`gtmf_trench.ini`), and logs (`gtmf_trench_dig\logs\`).
@@ -25,7 +25,7 @@ Zero vanilla game files are modified.
 ---
 
 ## Install (Ready-to-Play Release)
-1. Download **`gtmf-trench-dig-v0.3.0.zip`** from the [Releases](../../releases) page (or install via **GTMF Mod Manager**).
+1. Download **`gtmf-trench-dig-v0.4.0.zip`** from the [Releases](../../releases) page (or install via **GTMF Mod Manager**).
 2. Extract `winmm.dll` and `gtmf_trench.ini` directly into your **`Graviteam Tactics Mius-Front`** folder (next to `starter_x64.exe`).
 3. Launch the game normally from Steam!
 

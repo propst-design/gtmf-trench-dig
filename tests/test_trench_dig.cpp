@@ -224,10 +224,35 @@ int test_inline_hook_chaining() {
     return 0;
 }
 
+int test_dig_footprint_geometry() {
+    ++g_tests_run;
+
+    // 1. Infantry: 14m wide (-7..+7) x 3m deep (-1.5..+1.5) facing +Z
+    auto inf = gtmf::trench::compute_dig_footprint(100.0f, 5.0f, 200.0f, 0.0f, 1.0f, gtmf::trench::DigClass::Infantry);
+    CHECK(inf.size() == 4);
+    CHECK(fabsf(inf[1].x - 93.0f) < 0.01f && fabsf(inf[1].z - 201.5f) < 0.01f);
+    CHECK(fabsf(inf[2].x - 107.0f) < 0.01f && fabsf(inf[2].z - 201.5f) < 0.01f);
+
+    // 2. Gun emplacement: 7-pt horseshoe arc, radius 5.0m, midpoint straight ahead (+Z)
+    auto gun = gtmf::trench::compute_dig_footprint(0.0f, 0.0f, 0.0f, 0.0f, 1.0f, gtmf::trench::DigClass::GunEmplacement);
+    CHECK(gun.size() == 7);
+    CHECK(fabsf(gun[3].x) < 0.01f && fabsf(gun[3].z - 5.0f) < 0.01f);
+    CHECK(gun[0].z < 0.0f && gun[6].z < 0.0f); // open rear
+
+    // 3. Vehicle hull-down scrape: 5.2m x 8.0m U-berm + zero-vector fallback
+    auto veh = gtmf::trench::compute_dig_footprint(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, gtmf::trench::DigClass::VehicleScrape);
+    CHECK(veh.size() == 4);
+    CHECK(fabsf(veh[1].x - (-2.6f)) < 0.01f && fabsf(veh[1].z - 4.0f) < 0.01f);
+    CHECK(fabsf(veh[2].x - 2.6f) < 0.01f && fabsf(veh[2].z - 4.0f) < 0.01f);
+
+    printf("  [PASS] test_dig_footprint_geometry\n");
+    return 0;
+}
+
 } // namespace
 
 int main() {
-    printf("Running gtmf-trench-dig v0.3.0 test suites...\n");
+    printf("Running gtmf-trench-dig v0.4.0 test suites...\n");
     if (test_dig_class_classification() != 0) return 1;
     if (test_compat_masks() != 0) return 1;
     if (test_dir8_orientation_mapping() != 0) return 1;
@@ -236,6 +261,7 @@ int main() {
     if (test_winmm_dll_exports() != 0) return 1;
     if (test_stage2_resume_and_hud_format() != 0) return 1;
     if (test_inline_hook_chaining() != 0) return 1;
+    if (test_dig_footprint_geometry() != 0) return 1;
     printf("All %d test suites PASSED.\n", g_tests_run);
     return 0;
 }

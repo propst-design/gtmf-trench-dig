@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <vector>
 
 namespace gtmf::trench {
 
@@ -126,6 +127,58 @@ inline void format_active_dig_banner(uint32_t active_count, uint32_t min_remaini
         snprintf(buf, buf_sz, "DIGGING: %u ACTIVE (%us)",
                  active_count, min_remaining_sec);
     }
+}
+
+struct WorldPt3 {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+inline std::vector<WorldPt3> compute_dig_footprint(float cx, float cy, float cz,
+                                                   float fwd_x, float fwd_z,
+                                                   DigClass dcls) {
+    float flen = sqrtf(fwd_x * fwd_x + fwd_z * fwd_z);
+    float fx = 0.0f, fz = 1.0f;
+    if (std::isfinite(flen) && flen > 1e-4f) {
+        fx = fwd_x / flen;
+        fz = fwd_z / flen;
+    }
+    // Right vector in (X, Z) plane (perpendicular clockwise from forward)
+    float rx = fz;
+    float rz = -fx;
+    auto pt = [&](float right_m, float fwd_m) -> WorldPt3 {
+        return {cx + rx * right_m + fx * fwd_m, cy, cz + rz * right_m + fz * fwd_m};
+    };
+
+    std::vector<WorldPt3> out;
+    if (dcls == DigClass::GunEmplacement) {
+        // Open-rear horseshoe gun pit: 5.0m radius from -135 deg to +135 deg
+        constexpr float kPi = 3.14159265358979323846f;
+        constexpr float kR = 5.0f;
+        out.reserve(7);
+        for (int i = 0; i <= 6; ++i) {
+            float ang = (-135.0f + 270.0f * (static_cast<float>(i) / 6.0f)) * (kPi / 180.0f);
+            out.push_back(pt(sinf(ang) * kR, cosf(ang) * kR));
+        }
+    } else if (dcls == DigClass::VehicleScrape) {
+        // U-shaped armored vehicle hull-down berm: 5.2m wide x 8.0m deep
+        out = {
+            pt(-2.6f, -4.0f),
+            pt(-2.6f,  4.0f),
+            pt( 2.6f,  4.0f),
+            pt( 2.6f, -4.0f)
+        };
+    } else {
+        // Infantry squad trench / foxhole line: 14m wide x 3m open-rear parapet bracket
+        out = {
+            pt(-7.0f, -1.5f),
+            pt(-7.0f,  1.5f),
+            pt( 7.0f,  1.5f),
+            pt( 7.0f, -1.5f)
+        };
+    }
+    return out;
 }
 
 } // namespace gtmf::trench

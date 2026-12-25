@@ -101,11 +101,26 @@ void render_trench_world_overlay(const GtmfOverlayDrawV1* d, bool is_tacgame) {
             continue;
         }
 
-        // Ground-projected trench facing line & parapet chevron
-        float g0x = 0.0f, g0y = 0.0f, g1x = 0.0f, g1y = 0.0f;
         float ar = (m.stage == 1) ? 0.94f : 0.34f;
         float ag = (m.stage == 1) ? 0.76f : 0.90f;
         float ab = (m.stage == 1) ? 0.28f : 0.50f;
+        if (m.dig_class == 2)      { ar = 0.96f; ag = 0.64f; ab = 0.24f; }
+        else if (m.dig_class == 3) { ar = 0.42f; ag = 0.78f; ab = 0.96f; }
+
+        // Ground-projected entrenchment footprint outline (open-rear bracket / horseshoe / U-berm)
+        auto fpts = trench::compute_dig_footprint(
+            m.x, m.y + 0.35f, m.z, m.fwd_x, m.fwd_z, static_cast<trench::DigClass>(m.dig_class));
+        for (size_t i = 0; i + 1 < fpts.size(); ++i) {
+            float p0x = 0.0f, p0y = 0.0f, p1x = 0.0f, p1y = 0.0f;
+            if (d->project_world(fpts[i].x, fpts[i].y, fpts[i].z, &p0x, &p0y) &&
+                d->project_world(fpts[i + 1].x, fpts[i + 1].y, fpts[i + 1].z, &p1x, &p1y)) {
+                bool is_front = (fpts.size() == 4 && i == 1);
+                d->push_line(p0x, p0y, p1x, p1y, is_front ? 2.2f : 1.6f, ar, ag, ab, 0.68f);
+            }
+        }
+
+        // Ground-projected trench facing line & parapet chevron
+        float g0x = 0.0f, g0y = 0.0f, g1x = 0.0f, g1y = 0.0f;
         if (d->project_world(m.x, m.y + 0.6f, m.z, &g0x, &g0y) &&
             d->project_world(m.x + m.fwd_x * 9.0f, m.y + 0.6f, m.z + m.fwd_z * 9.0f, &g1x, &g1y)) {
             d->push_line(g0x, g0y, g1x, g1y, 2.0f, ar, ag, ab, 0.78f);
@@ -174,7 +189,7 @@ void render_trench_world_overlay(const GtmfOverlayDrawV1* d, bool is_tacgame) {
         }
         char banner[96];
         trench::format_active_dig_banner(tr.active_count, min_rem, tr.completed_count, banner, sizeof(banner));
-        d->push_pill_tag(290.0f, 70.0f, 1.05f, banner, 0.94f, 0.76f, 0.28f, 0.94f);
+        d->push_pill_tag(sw * 0.5f, sh - 224.0f, 1.05f, banner, 0.94f, 0.76f, 0.28f, 0.94f);
     }
 
     if (tr.has_toast && !tr.toast_text.empty()) {
