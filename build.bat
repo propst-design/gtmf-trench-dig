@@ -22,13 +22,15 @@ cl /nologo /std:c++17 /O2 /MD /EHsc /W3 /D_CRT_SECURE_NO_WARNINGS /LD ^
    src\mod\trench_runtime.cpp ^
    src\mod\dllmain.cpp ^
    build\winmm_stubs.obj ^
-   /link /DEF:src\mod\winmm.def user32.lib d3d11.lib dxgi.lib d3dcompiler.lib
+   /link /DEF:src\mod\winmm.def user32.lib gdi32.lib d3d11.lib dxgi.lib d3dcompiler.lib
 if errorlevel 1 exit /b 1
 
 echo [3/4] Compiling and running test_trench_dig.exe...
 cl /nologo /std:c++17 /O2 /MT /utf-8 /EHsc /W3 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS ^
    /Fo:build\ /Fe:build\test_trench_dig.exe ^
-   tests\test_trench_dig.cpp
+   tests\test_trench_dig.cpp ^
+   src\common\hook.cpp ^
+   src\common\log.cpp
 if errorlevel 1 exit /b 1
 build\test_trench_dig.exe
 if errorlevel 1 exit /b 1
@@ -39,8 +41,10 @@ mkdir build\pkg
 copy /Y gtmf_mod.json build\pkg\gtmf_mod.json >nul
 copy /Y build\winmm.dll build\pkg\winmm.dll >nul
 copy /Y gtmf_trench.ini build\pkg\gtmf_trench.ini >nul
-if exist build\gtmf-trench-dig-v0.2.0.zip del /Q build\gtmf-trench-dig-v0.2.0.zip
-powershell -NoProfile -Command "Compress-Archive -Path 'build\pkg\*' -DestinationPath 'build\gtmf-trench-dig-v0.2.0.zip' -Force"
+copy /Y README.md build\pkg\README.md >nul
+copy /Y LICENSE build\pkg\LICENSE >nul
+if exist build\gtmf-trench-dig-v0.3.0.zip del /Q build\gtmf-trench-dig-v0.3.0.zip
+powershell -NoProfile -Command "Compress-Archive -Path 'build\pkg\*' -DestinationPath 'build\gtmf-trench-dig-v0.3.0.zip' -Force"
 if errorlevel 1 exit /b 1
 rmdir /s /q build\pkg
 
@@ -49,5 +53,5 @@ if "%1"=="--install" (
     if not exist ..\gtmf_trench.ini copy /Y gtmf_trench.ini ..\gtmf_trench.ini >nul
     echo [OK] Deployed winmm.dll + gtmf_trench.ini to game root!
 ) else (
-    echo [OK] Built, tested, and packaged build\gtmf-trench-dig-v0.2.0.zip ^(no live install^)
+    echo [OK] Built, tested, and packaged build\gtmf-trench-dig-v0.3.0.zip ^(no live install^)
 )

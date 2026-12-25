@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 
 namespace gtmf::trench {
 
@@ -105,6 +106,26 @@ inline void apply_stage1_delta_subtract(uint16_t cur[4096], const int16_t s1_del
 
 inline uint32_t clamp_u32(uint32_t v, uint32_t lo, uint32_t hi) {
     return (v < lo) ? lo : (v > hi ? hi : v);
+}
+
+inline bool is_cell_already_dug(DigClass dcls, uint8_t recorded_stage) {
+    return recorded_stage >= 2u || (dcls != DigClass::Infantry && recorded_stage >= 1u);
+}
+
+inline bool should_resume_stage2(DigClass dcls, uint8_t recorded_stage) {
+    return dcls == DigClass::Infantry && recorded_stage == 1u;
+}
+
+inline void format_active_dig_banner(uint32_t active_count, uint32_t min_remaining_sec,
+                                     uint32_t completed_count, char* buf, size_t buf_sz) {
+    if (!buf || buf_sz == 0) return;
+    if (completed_count > 0) {
+        snprintf(buf, buf_sz, "DIGGING: %u ACTIVE (%us) | %u DUG",
+                 active_count, min_remaining_sec, completed_count);
+    } else {
+        snprintf(buf, buf_sz, "DIGGING: %u ACTIVE (%us)",
+                 active_count, min_remaining_sec);
+    }
 }
 
 } // namespace gtmf::trench

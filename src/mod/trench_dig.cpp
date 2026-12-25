@@ -780,7 +780,7 @@ static void apply_event_internal(void* intereff, const TrenchDigEvent& ev) {
 
         uint64_t ckey = make_cell_key(ev.poly_num, ev.cell_idx);
         auto crit = g_cell_records.find(ckey);
-        if (crit != g_cell_records.end() && (crit->second.stage >= 2 || (single_stage && crit->second.stage >= 1))) {
+        if (crit != g_cell_records.end() && is_cell_already_dug(dcls, crit->second.stage)) {
             LOG_INFO("[TRENCH] Cell poly=%u cell=%u already dug (stage=%u); ignoring 0x%08X",
                      ev.poly_num, ev.cell_idx, crit->second.stage, ev.unit_handle);
             return;
@@ -794,7 +794,7 @@ static void apply_event_internal(void* intereff, const TrenchDigEvent& ev) {
         job.dir8        = ev.dir8 & 7u;
         job.stage1_type = ev.stage1_type < 16 ? ev.stage1_type : 8u;
         job.stage2_type = ev.stage2_type < 16 ? ev.stage2_type : 0u;
-        if (!single_stage && crit != g_cell_records.end() && crit->second.stage == 1) {
+        if (crit != g_cell_records.end() && should_resume_stage2(dcls, crit->second.stage)) {
             // Resume directly into Stage 2 using saved Stage 1 heightmap delta (infantry only)!
             job.stage        = 2;
             job.has_s1_delta = (crit->second.s1_delta.size() == 4096);
@@ -918,6 +918,7 @@ int request_dig_for_selected(void* intereff, bool battle_started) {
     // Check whether ALL selected eligible infantry squads are already digging (so Alt+D cleanly toggles OFF)
     std::vector<uint32_t> eligible_digging;
     std::vector<TrenchDigEvent> to_start;
+    bool any_stage2_resume = false;
     int non_infantry = 0;
     int blocked_cells = 0;
     int already_dug = 0;
@@ -956,15 +957,15 @@ int request_dig_for_selected(void* intereff, bool battle_started) {
 
             uint64_t ckey = make_cell_key(cq.poly_num, cq.cell_idx);
             auto crit = g_cell_records.find(ckey);
-            if (crit != g_cell_records.end() &&
-                (crit->second.stage >= 2 || (dcls != DigClass::Infantry && crit->second.stage >= 1))) {
+            if (crit != g_cell_records.end() && is_cell_already_dug(dcls, crit->second.stage)) {
                 already_dug++;
                 continue;
             }
 
             // Block digging on top of pre-existing trenches (battle-start / operational carryover / enemy / map-baked),
             // while still allowing infantry to resume Stage 2 on a Stage 1 foxhole cell we carved earlier.
-            bool is_own_stage1 = (dcls == DigClass::Infantry && crit != g_cell_records.end() && crit->second.stage == 1);
+            bool is_own_stage1 = (crit != g_cell_records.end() && should_resume_stage2(dcls, crit->second.stage));
+            if (is_own_stage1) any_stage2_resume = true;
             ExistingTrenchHit hit{};
             if (!is_own_stage1 && seh_has_existing_trench(trencher, cq.poly_num, cq.cell_idx, sq.cx, sq.cy, sq.cz, &hit)) {
                 LOG_INFO("[TRENCH] Pre-existing trench detected near unit=0x%08X pos=(%.1f,%.1f,%.1f) poly=%u cell=%u (slot_cell=0x%04X prio=%.1f flags=0x%X dist=%.1fm)",
@@ -1038,6 +1039,8 @@ int request_dig_for_selected(void* intereff, bool battle_started) {
                 snprintf(msg, sizeof(msg), "DIGGING GUN EMPLACEMENT (%us)", cfg.gun_emplacement_sec);
             } else if (dc == DigClass::VehicleScrape) {
                 snprintf(msg, sizeof(msg), "DIGGING HULL-DOWN POSITION (%us)", cfg.vehicle_scrape_sec);
+            } else if (any_stage2_resume) {
+                snprintf(msg, sizeof(msg), "RESUMING STAGE 2 TRENCH (%us)", cfg.stage2_sec);
             } else {
                 snprintf(msg, sizeof(msg), "DIGGING IN (2-STAGE: %us FOXHOLES -> +%us TRENCH)",
                          cfg.stage1_sec, cfg.stage2_sec);
@@ -1076,6 +1079,40 @@ int request_dig_for_selected(void* intereff, bool battle_started) {
         set_toast("NO ELIGIBLE UNIT SELECTED", true);
     }
     return 0;
+}
+
+int cancel_all_digs(void* intereff) {
+    if (!intereff) return 0;
+    std::vector<uint32_t> handles;
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        handles.reserve(g_active_jobs.size());
+        for (const auto& kv : g_active_jobs) {
+            handles.push_back(kv.first);
+        }
+    }
+    if (handles.empty()) {
+        set_toast("NO ACTIVE DIG JOBS TO CANCEL", false);
+        return 0;
+    }
+
+    for (uint32_t uh : handles) {
+        TrenchDigEvent ev{};
+        ev.magic       = TRENCH_EVENT_MAGIC;
+        ev.action      = static_cast<uint8_t>(DigAction::Cancel);
+        ev.unit_handle = uh;
+        if (g_coop_is_active && g_coop_emit_event && g_coop_is_active()) {
+            g_coop_emit_event(reinterpret_cast<const uint8_t*>(&ev), sizeof(ev));
+        } else {
+            std::lock_guard<std::mutex> lk(g_mtx);
+            g_local_sp_queue.push_back(ev);
+        }
+    }
+
+    char msg[64];
+    snprintf(msg, sizeof(msg), "CANCELLED %zu DIG JOB%s", handles.size(), handles.size() == 1 ? "" : "S");
+    set_toast(msg, false);
+    return static_cast<int>(handles.size());
 }
 
 void tick_sim(void* intereff, uint32_t phys_ms) {

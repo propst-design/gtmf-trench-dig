@@ -12,25 +12,26 @@ Zero vanilla game files are modified.
 ---
 
 ## Features
-- **Combat Engineering (`v0.2.0`)**:
-  - **Infantry 2-Stage Real Terrain Carving**: Stage 1 hasty foxholes (`type 8`, default `25s`) -> Stage 2 full squad trench (`type 0`, default `+45s`).
+- **Combat Engineering (`v0.3.0`)**:
+  - **Infantry 2-Stage Real Terrain Carving**: Stage 1 hasty foxholes (`type 8`, default `25s`) -> Stage 2 full squad trench (`type 0`, default `+45s`). If a squad cancels or moves after Stage 1, pressing `Alt + D` on that cell resumes Stage 2 deepening directly.
   - **AT / Field Gun / Mortar / MG Emplacements**: Crewed weapons dig their native gun-pit emplacement (`type 1/2/3/7/9`, single-stage, default `120s`).
   - **Armored Vehicle Hull-Down Scrapes**: Tanks, SPGs, and APCs dig native hull-down revetments (`type 4/5/6`, single-stage, default `150s`).
-- **Diegetic 3D Tactical UI**: Ground-projected facing chevron, distinct progress bars & completion flashes (`FOXHOLES READY`, `TRENCH COMPLETE`, `GUN PIT READY`, `HULL-DOWN READY`), and validation toasts.
-- **Standalone + Co-op Seamless Compatibility**:
-  - Ships as `winmm.dll` (zero collision with `gtmf-coop`'s `dinput8.dll`).
+- **Diegetic 3D Tactical UI**: Native antialiased GDI typography in Single-Player, ground-projected facing chevron, distinct progress bars & completion flashes (`FOXHOLES READY`, `TRENCH COMPLETE`, `GUN PIT READY`, `HULL-DOWN READY`), active-dig summary pill, and validation toasts.
+- **Standalone + Co-op & Plugin Coexistence**:
+  - Ships as `winmm.dll` with safe inline hook chaining so it coexists cleanly in Single-Player alongside Universal Plugins such as `gtmf-tactical-qol`.
   - Completely independent in Single-Player with its own lightweight D3D11 overlay, config (`gtmf_trench.ini`), and logs (`gtmf_trench_dig\logs\`).
   - When `gtmf-coop` is also installed, silently attaches to `gtmf_coop_get_plugin_api()` under the hood so digging syncs deterministically in 2-Player Co-op without hook collisions or altering Co-op's UI.
 
 ---
 
 ## Install (Ready-to-Play Release)
-1. Download **`gtmf-trench-dig-v0.2.0.zip`** from the [Releases](../../releases) page (or install via **GTMF Mod Manager**).
+1. Download **`gtmf-trench-dig-v0.3.0.zip`** from the [Releases](../../releases) page (or install via **GTMF Mod Manager**).
 2. Extract `winmm.dll` and `gtmf_trench.ini` directly into your **`Graviteam Tactics Mius-Front`** folder (next to `starter_x64.exe`).
 3. Launch the game normally from Steam!
 
 ## Controls
-- **`Alt + D`**: Start (or cancel) 2-stage trench digging for your currently selected friendly infantry squad(s) during Battle Phase.
+- **`Alt + D`**: Start (or cancel) trench/emplacement/hull-down digging for your currently selected friendly unit(s) during Battle Phase.
+- **`Alt + Shift + D`**: Cancel all active dig jobs across the battlefield.
 
 ## Configuration (`gtmf_trench.ini`)
 Edit `gtmf_trench.ini` in your game root to toggle the mod or tune dig speed (e.g., Fast `15`/`30`, Standard `25`/`45`, Realistic `45`/`90`):

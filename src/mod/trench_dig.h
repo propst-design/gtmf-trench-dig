@@ -85,6 +85,7 @@ TrenchConfig get_config();
 //   - Offline SP: queues TrenchDigEvent(s) for deterministic SP sim tick execution
 // Returns number of squads affected (started or cancelled).
 int request_dig_for_selected(void* intereff, bool battle_started);
+int cancel_all_digs(void* intereff);
 
 // Lockstep & SP event dispatch (called inside Detour_CtrltimerTick)
 bool is_trench_event(const uint8_t* data, size_t len);

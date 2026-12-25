@@ -1,5 +1,6 @@
 #include "../src/mod/trench_dig.h"
 #include "../src/mod/trench_logic.h"
+#include "../src/common/hook.h"
 
 #include <windows.h>
 #include <cmath>
@@ -146,16 +147,95 @@ int test_winmm_dll_exports() {
     return 0;
 }
 
+int test_stage2_resume_and_hud_format() {
+    ++g_tests_run;
+    CHECK(!is_cell_already_dug(DigClass::Infantry, 0));
+    CHECK(!is_cell_already_dug(DigClass::Infantry, 1));
+    CHECK(is_cell_already_dug(DigClass::Infantry, 2));
+    CHECK(is_cell_already_dug(DigClass::GunEmplacement, 1));
+    CHECK(is_cell_already_dug(DigClass::VehicleScrape, 1));
+
+    CHECK(!should_resume_stage2(DigClass::Infantry, 0));
+    CHECK(should_resume_stage2(DigClass::Infantry, 1));
+    CHECK(!should_resume_stage2(DigClass::Infantry, 2));
+    CHECK(!should_resume_stage2(DigClass::GunEmplacement, 1));
+    CHECK(!should_resume_stage2(DigClass::VehicleScrape, 1));
+
+    char buf[96] = {};
+    format_active_dig_banner(2, 18, 0, buf, sizeof(buf));
+    CHECK(strcmp(buf, "DIGGING: 2 ACTIVE (18s)") == 0);
+    format_active_dig_banner(1, 5, 3, buf, sizeof(buf));
+    CHECK(strcmp(buf, "DIGGING: 1 ACTIVE (5s) | 3 DUG") == 0);
+
+    printf("  [PASS] test_stage2_resume_and_hud_format\n");
+    return 0;
+}
+
+using StubFn = int(__fastcall*)(int);
+static gtmf::hook::InlineHook g_test_hk1;
+static gtmf::hook::InlineHook g_test_hk2;
+
+static int __fastcall detour_add10(int x) {
+    auto orig = reinterpret_cast<StubFn>(g_test_hk1.trampoline);
+    return orig(x) + 10;
+}
+
+static int __fastcall detour_mul2(int x) {
+    auto orig = reinterpret_cast<StubFn>(g_test_hk2.trampoline);
+    return orig(x) * 2;
+}
+
+int test_inline_hook_chaining() {
+    ++g_tests_run;
+    // Executable 16-byte function: mov eax, ecx; add eax, 1; ret; nops... (14+ bytes, no RIP-rel)
+    static const uint8_t kPrologue[16] = {
+        0x89, 0xC8,       // mov eax, ecx
+        0x83, 0xC0, 0x01, // add eax, 1
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // 9x nop (total 14 bytes before ret)
+        0xC3, 0x90        // ret; nop
+    };
+    uint8_t* code = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    CHECK(code != nullptr);
+    memcpy(code, kPrologue, sizeof(kPrologue));
+    FlushInstructionCache(GetCurrentProcess(), code, 64);
+
+    auto fn = reinterpret_cast<StubFn>(code);
+    CHECK(fn(5) == 6);
+
+    CHECK(gtmf::hook::install_inline_or_chain(g_test_hk1, code, reinterpret_cast<void*>(&detour_add10),
+                                              14, kPrologue, 5));
+    CHECK(!g_test_hk1.chained);
+    CHECK(fn(5) == 16); // (5 + 1) + 10
+
+    CHECK(gtmf::hook::install_inline_or_chain(g_test_hk2, code, reinterpret_cast<void*>(&detour_mul2),
+                                              14, kPrologue, 5));
+    CHECK(g_test_hk2.chained);
+    CHECK(fn(5) == 32); // ((5 + 1) + 10) * 2
+
+    gtmf::hook::remove_inline(g_test_hk2);
+    CHECK(fn(5) == 16);
+    gtmf::hook::remove_inline(g_test_hk1);
+    CHECK(fn(5) == 6);
+    CHECK(memcmp(code, kPrologue, sizeof(kPrologue)) == 0);
+
+    VirtualFree(code, 0, MEM_RELEASE);
+    printf("  [PASS] test_inline_hook_chaining\n");
+    return 0;
+}
+
 } // namespace
 
 int main() {
-    printf("Running gtmf-trench-dig v0.2.0 test suites...\n");
+    printf("Running gtmf-trench-dig v0.3.0 test suites...\n");
     if (test_dig_class_classification() != 0) return 1;
     if (test_compat_masks() != 0) return 1;
     if (test_dir8_orientation_mapping() != 0) return 1;
     if (test_heightmap_delta_subtraction() != 0) return 1;
     if (test_trnc_packet_roundtrip() != 0) return 1;
     if (test_winmm_dll_exports() != 0) return 1;
+    if (test_stage2_resume_and_hud_format() != 0) return 1;
+    if (test_inline_hook_chaining() != 0) return 1;
     printf("All %d test suites PASSED.\n", g_tests_run);
     return 0;
 }

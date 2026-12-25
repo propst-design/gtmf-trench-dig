@@ -1,4 +1,5 @@
 #include "trench_dig.h"
+#include "trench_logic.h"
 #include "../common/plugin_api.h"
 #include "../common/hook.h"
 #include "../common/log.h"
@@ -160,6 +161,22 @@ void render_trench_world_overlay(const GtmfOverlayDrawV1* d, bool is_tacgame) {
         d->push_border(bx, by, bw, bh, 1.0f, ar, ag, ab, 0.65f);
     }
 
+    if (tr.active_count > 0) {
+        uint32_t min_rem = 0;
+        bool has_rem = false;
+        for (const auto& m : tr.markers) {
+            if (m.stage == 1 || m.stage == 2) {
+                if (!has_rem || m.remaining_sec < min_rem) {
+                    min_rem = m.remaining_sec;
+                    has_rem = true;
+                }
+            }
+        }
+        char banner[96];
+        trench::format_active_dig_banner(tr.active_count, min_rem, tr.completed_count, banner, sizeof(banner));
+        d->push_pill_tag(290.0f, 70.0f, 1.05f, banner, 0.94f, 0.76f, 0.28f, 0.94f);
+    }
+
     if (tr.has_toast && !tr.toast_text.empty()) {
         float fade = (tr.toast_age_sec > 2.5f) ? (1.0f - (tr.toast_age_sec - 2.5f) / 1.0f) : 1.0f;
         if (fade > 0.02f) {
@@ -182,15 +199,22 @@ void cb_battle_init(uintptr_t adv_game_base) {
 
 void cb_frame_update(void* intereff, bool battle_started, bool /*coop_active*/, bool menu_open, bool win_focused) {
     bool dig_req = false;
+    bool cancel_all_req = false;
     if (win_focused && !menu_open) {
         bool alt   = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+        bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         bool key_d = alt && ((GetAsyncKeyState('D') & 0x8000) != 0);
-        if (key_d && !g_alt_d_prev) dig_req = true;
+        if (key_d && !g_alt_d_prev) {
+            if (shift) cancel_all_req = true;
+            else       dig_req = true;
+        }
         g_alt_d_prev = key_d;
     } else {
         g_alt_d_prev = false;
     }
-    if (dig_req && intereff) {
+    if (cancel_all_req && intereff) {
+        trench::cancel_all_digs(intereff);
+    } else if (dig_req && intereff) {
         trench::request_dig_for_selected(intereff, battle_started);
     }
 }
@@ -243,14 +267,16 @@ static const uint8_t FONT5X7[95][5] = {
     {0x00,0x00,0x7F,0x00,0x00},{0x00,0x41,0x36,0x08,0x00},{0x10,0x08,0x08,0x10,0x08}
 };
 
-struct Vertex2D { float x, y, r, g, b, a; };
-constexpr size_t MAX_VERTS = 32768;
+struct Vertex2D { float x, y, u, v, r, g, b, a; };
+constexpr size_t MAX_VERTS = 65536;
 
 const char* g_hlsl = R"(
-struct VSIn { float2 pos : POSITION; float4 col : COLOR; };
-struct PSIn { float4 pos : SV_POSITION; float4 col : COLOR; };
-PSIn VSMain(VSIn v) { PSIn o; o.pos = float4(v.pos, 0.0, 1.0); o.col = v.col; return o; }
-float4 PSMain(PSIn i) : SV_TARGET { return i.col; }
+Texture2D fontTex : register(t0);
+SamplerState fontSamp : register(s0);
+struct VSIn { float2 pos : POSITION; float2 uv : TEXCOORD0; float4 col : COLOR; };
+struct PSIn { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float4 col : COLOR; };
+PSIn VSMain(VSIn v) { PSIn o; o.pos = float4(v.pos, 0.0, 1.0); o.uv = v.uv; o.col = v.col; return o; }
+float4 PSMain(PSIn i) : SV_TARGET { return i.col * fontTex.Sample(fontSamp, i.uv); }
 )";
 
 hook::InlineHook g_hk_interf_update;
@@ -273,19 +299,35 @@ std::mutex g_cam_mtx;
 bool       g_has_cam = false;
 float      g_view_proj[16] = {};
 
-ID3D11Device*            g_dev = nullptr;
-ID3D11DeviceContext*     g_ctx = nullptr;
-ID3D11VertexShader*      g_vs = nullptr;
-ID3D11PixelShader*       g_ps = nullptr;
-ID3D11InputLayout*       g_il = nullptr;
-ID3D11Buffer*            g_vb = nullptr;
-ID3D11BlendState*        g_bs = nullptr;
-ID3D11RasterizerState*   g_rs = nullptr;
-ID3D11DepthStencilState* g_ds = nullptr;
-std::vector<Vertex2D>    g_verts;
-float                    g_sw = 1280.0f, g_sh = 720.0f;
-float                    g_frame_vp[16] = {};
-bool                     g_frame_has_cam = false;
+ID3D11Device*             g_dev       = nullptr;
+ID3D11DeviceContext*      g_ctx       = nullptr;
+ID3D11VertexShader*       g_vs        = nullptr;
+ID3D11PixelShader*        g_ps        = nullptr;
+ID3D11InputLayout*        g_il        = nullptr;
+ID3D11Buffer*             g_vb        = nullptr;
+ID3D11BlendState*         g_bs        = nullptr;
+ID3D11RasterizerState*    g_rs        = nullptr;
+ID3D11DepthStencilState*  g_ds        = nullptr;
+ID3D11Texture2D*          g_font_tex  = nullptr;
+ID3D11ShaderResourceView* g_font_srv  = nullptr;
+ID3D11SamplerState*       g_font_samp = nullptr;
+std::vector<Vertex2D>     g_verts;
+float                     g_sw = 1280.0f, g_sh = 720.0f;
+float                     g_frame_vp[16] = {};
+bool                      g_frame_has_cam = false;
+
+constexpr int   kAtlasW = 512;
+constexpr int   kAtlasH = 256;
+constexpr float kSolidU = 1.5f / static_cast<float>(kAtlasW);
+constexpr float kSolidV = 1.5f / static_cast<float>(kAtlasH);
+
+struct GlyphMetric {
+    float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
+    float w_px = 0.0f, h_px = 0.0f, adv_px = 0.0f;
+};
+bool        g_atlas_ready = false;
+GlyphMetric g_glyphs[95] = {};
+float       g_atlas_cap_h = 18.0f;
 
 bool seh_read_vp(void* intereff, float out_vp[16]) {
     __try {
@@ -306,9 +348,23 @@ void push_tri(float x0, float y0, float x1, float y1, float x2, float y2, float 
     if (g_verts.size() + 3 > MAX_VERTS) return;
     auto nx = [&](float x) { return (x / g_sw) * 2.0f - 1.0f; };
     auto ny = [&](float y) { return 1.0f - (y / g_sh) * 2.0f; };
-    g_verts.push_back({nx(x0), ny(y0), r, g, b, a});
-    g_verts.push_back({nx(x1), ny(y1), r, g, b, a});
-    g_verts.push_back({nx(x2), ny(y2), r, g, b, a});
+    g_verts.push_back({nx(x0), ny(y0), kSolidU, kSolidV, r, g, b, a});
+    g_verts.push_back({nx(x1), ny(y1), kSolidU, kSolidV, r, g, b, a});
+    g_verts.push_back({nx(x2), ny(y2), kSolidU, kSolidV, r, g, b, a});
+}
+
+void push_tex_quad(float x, float y, float w, float h, float u0, float v0, float u1, float v1,
+                   float r, float g, float b, float a) {
+    if (g_verts.size() + 6 > MAX_VERTS) return;
+    auto nx = [&](float px) { return (px / g_sw) * 2.0f - 1.0f; };
+    auto ny = [&](float py) { return 1.0f - (py / g_sh) * 2.0f; };
+    float x0 = nx(x), y0 = ny(y), x1 = nx(x + w), y1 = ny(y + h);
+    g_verts.push_back({x0, y0, u0, v0, r, g, b, a});
+    g_verts.push_back({x1, y0, u1, v0, r, g, b, a});
+    g_verts.push_back({x1, y1, u1, v1, r, g, b, a});
+    g_verts.push_back({x0, y0, u0, v0, r, g, b, a});
+    g_verts.push_back({x1, y1, u1, v1, r, g, b, a});
+    g_verts.push_back({x0, y1, u0, v1, r, g, b, a});
 }
 
 void push_rect(float x, float y, float w, float h, float r, float g, float b, float a) {
@@ -343,35 +399,74 @@ void push_ring(float cx, float cy, float rad, float t, int segs, float r, float 
     }
 }
 
+float measure_text_width(const char* txt, float sc) {
+    if (!txt) return 0.0f;
+    if (!g_atlas_ready) return static_cast<float>(strlen(txt)) * 6.0f * sc;
+    float scale = (11.5f * sc) / g_atlas_cap_h;
+    float w = 0.0f;
+    for (const char* p = txt; *p; ++p) {
+        int idx = static_cast<unsigned char>(*p) - 32;
+        if (idx >= 0 && idx < 95) w += g_glyphs[idx].adv_px * scale;
+        else                      w += 6.0f * sc;
+    }
+    return w;
+}
+
 void push_text(float x, float y, float sc, const char* txt, float r, float g, float b, float a) {
     if (!txt) return;
-    float cx = x;
-    for (const char* p = txt; *p; ++p) {
-        int ch = static_cast<unsigned char>(*p);
-        if (ch >= 32 && ch <= 126) {
-            const uint8_t* col = FONT5X7[ch - 32];
-            for (int c = 0; c < 5; ++c) {
-                uint8_t bits = col[c];
-                for (int row = 0; row < 7; ++row) {
-                    if (bits & (1u << row)) {
-                        push_rect(cx + c * sc, y + row * sc, sc, sc, r, g, b, a);
+    if (!g_atlas_ready) {
+        float cx = x;
+        for (const char* p = txt; *p; ++p) {
+            int ch = static_cast<unsigned char>(*p);
+            if (ch >= 32 && ch <= 126) {
+                const uint8_t* col = FONT5X7[ch - 32];
+                for (int c = 0; c < 5; ++c) {
+                    uint8_t bits = col[c];
+                    for (int row = 0; row < 7; ++row) {
+                        if (bits & (1u << row)) {
+                            push_rect(cx + c * sc, y + row * sc, sc, sc, r, g, b, a);
+                        }
                     }
                 }
             }
+            cx += 6.0f * sc;
         }
-        cx += 6.0f * sc;
+        return;
+    }
+
+    float scale = (11.5f * sc) / g_atlas_cap_h;
+    float cx = x;
+    float cy = y - 2.0f * sc;
+    for (const char* p = txt; *p; ++p) {
+        int idx = static_cast<unsigned char>(*p) - 32;
+        if (idx >= 0 && idx < 95) {
+            const GlyphMetric& gm = g_glyphs[idx];
+            if (idx > 0 && gm.w_px > 0.0f && gm.h_px > 0.0f) {
+                float gw = gm.w_px * scale;
+                float gh = gm.h_px * scale;
+                push_tex_quad(cx + 1.0f, cy + 1.0f, gw, gh, gm.u0, gm.v0, gm.u1, gm.v1,
+                              0.0f, 0.0f, 0.0f, 0.70f * a);
+                push_tex_quad(cx, cy, gw, gh, gm.u0, gm.v0, gm.u1, gm.v1,
+                              r, g, b, a);
+            }
+            cx += gm.adv_px * scale;
+        } else {
+            cx += 6.0f * sc;
+        }
     }
 }
 
 void push_text_centered(float x, float y, float w, float h, float sc, const char* txt, float r, float g, float b, float a) {
-    float tw = txt ? static_cast<float>(strlen(txt)) * 6.0f * sc : 0.0f;
-    push_text(x + (w - tw) * 0.5f, y + (h - 7.0f * sc) * 0.5f, sc, txt, r, g, b, a);
+    float tw = measure_text_width(txt, sc);
+    float th = g_atlas_ready ? (10.5f * sc) : (7.0f * sc);
+    push_text(x + (w - tw) * 0.5f, y + (h - th) * 0.5f, sc, txt, r, g, b, a);
 }
 
 void push_pill_tag(float cx, float cy, float sc, const char* txt, float ar, float ag, float ab, float a) {
     if (!txt) return;
-    float tw = static_cast<float>(strlen(txt)) * 6.0f * sc;
-    float pw = tw + 14.0f, ph = 7.0f * sc + 8.0f;
+    float tw = measure_text_width(txt, sc);
+    float th = g_atlas_ready ? (10.5f * sc) : (7.0f * sc);
+    float pw = tw + 14.0f, ph = th + 8.0f;
     float px = cx - pw * 0.5f, py = cy - ph * 0.5f;
     push_rect(px + 2.0f, py + 2.0f, pw, ph, 0.0f, 0.0f, 0.0f, 0.45f * a);
     push_rect(px, py, pw, ph, 0.06f, 0.08f, 0.07f, 0.88f * a);
@@ -396,20 +491,177 @@ bool dummy_ui_button(float, float, float, float, const char*, float, float, floa
 void dummy_toast(const char*) {}
 void dummy_close() {}
 
+void release_d3d() {
+    g_atlas_ready = false;
+    if (g_font_samp) { g_font_samp->Release(); g_font_samp = nullptr; }
+    if (g_font_srv)  { g_font_srv->Release();  g_font_srv  = nullptr; }
+    if (g_font_tex)  { g_font_tex->Release();  g_font_tex  = nullptr; }
+    if (g_ds)  { g_ds->Release();  g_ds  = nullptr; }
+    if (g_rs)  { g_rs->Release();  g_rs  = nullptr; }
+    if (g_bs)  { g_bs->Release();  g_bs  = nullptr; }
+    if (g_vb)  { g_vb->Release();  g_vb  = nullptr; }
+    if (g_il)  { g_il->Release();  g_il  = nullptr; }
+    if (g_ps)  { g_ps->Release();  g_ps  = nullptr; }
+    if (g_vs)  { g_vs->Release();  g_vs  = nullptr; }
+    if (g_ctx) { g_ctx->Release(); g_ctx = nullptr; }
+    if (g_dev) { g_dev->Release(); g_dev = nullptr; }
+}
+
+void build_font_atlas() {
+    g_atlas_ready = false;
+    if (!g_dev) return;
+
+    HDC hdc = CreateCompatibleDC(nullptr);
+    if (!hdc) return;
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth       = kAtlasW;
+    bmi.bmiHeader.biHeight      = -kAtlasH;
+    bmi.bmiHeader.biPlanes      = 1;
+    bmi.bmiHeader.biBitCount    = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    uint8_t* dib_bits = nullptr;
+    HBITMAP hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, reinterpret_cast<void**>(&dib_bits), nullptr, 0);
+    if (!hbm || !dib_bits) {
+        if (hbm) DeleteObject(hbm);
+        DeleteDC(hdc);
+        return;
+    }
+    memset(dib_bits, 0, static_cast<size_t>(kAtlasW) * kAtlasH * 4);
+    HGDIOBJ old_bm = SelectObject(hdc, hbm);
+
+    HFONT hfont = CreateFontW(-22, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                              DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                              ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Bahnschrift");
+    if (!hfont) {
+        hfont = CreateFontW(-22, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                            DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    }
+    if (!hfont) {
+        SelectObject(hdc, old_bm);
+        DeleteObject(hbm);
+        DeleteDC(hdc);
+        return;
+    }
+
+    HGDIOBJ old_font = SelectObject(hdc, hfont);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, RGB(255, 255, 255));
+
+    TEXTMETRICA tm{};
+    GetTextMetricsA(hdc, &tm);
+    g_atlas_cap_h = static_cast<float>((std::max)(12L, tm.tmAscent));
+
+    constexpr int kCellW = 32;
+    constexpr int kCellH = 38;
+    constexpr int kCols  = 16;
+    constexpr int kStartY = 16;
+
+    for (int i = 0; i < 95; ++i) {
+        char ch = static_cast<char>(32 + i);
+        SIZE sz{};
+        GetTextExtentPoint32A(hdc, &ch, 1, &sz);
+        int col = i % kCols;
+        int row = i / kCols;
+        int px  = col * kCellW + 2;
+        int py  = kStartY + row * kCellH + 2;
+        TextOutA(hdc, px, py, &ch, 1);
+
+        float gw = static_cast<float>((std::min)(kCellW - 4, static_cast<int>(sz.cx) + 2));
+        float gh = static_cast<float>((std::min)(kCellH - 4, static_cast<int>(sz.cy) + 2));
+        g_glyphs[i].u0     = static_cast<float>(px) / static_cast<float>(kAtlasW);
+        g_glyphs[i].v0     = static_cast<float>(py) / static_cast<float>(kAtlasH);
+        g_glyphs[i].u1     = static_cast<float>(px + gw) / static_cast<float>(kAtlasW);
+        g_glyphs[i].v1     = static_cast<float>(py + gh) / static_cast<float>(kAtlasH);
+        g_glyphs[i].w_px   = gw;
+        g_glyphs[i].h_px   = gh;
+        g_glyphs[i].adv_px = static_cast<float>(sz.cx);
+    }
+    GdiFlush();
+
+    std::vector<uint32_t> rgba(static_cast<size_t>(kAtlasW) * kAtlasH, 0);
+    for (int y = 0; y < kAtlasH; ++y) {
+        for (int x = 0; x < kAtlasW; ++x) {
+            size_t idx = static_cast<size_t>(y) * kAtlasW + x;
+            if (x < 4 && y < 4) {
+                rgba[idx] = 0xFFFFFFFFu;
+            } else {
+                uint8_t r = dib_bits[idx * 4 + 2];
+                float lum = powf(static_cast<float>(r) / 255.0f, 0.85f);
+                uint8_t a = static_cast<uint8_t>((std::min)(255.0f, lum * 255.0f + 0.5f));
+                rgba[idx] = (static_cast<uint32_t>(a) << 24) | 0x00FFFFFFu;
+            }
+        }
+    }
+
+    SelectObject(hdc, old_font);
+    DeleteObject(hfont);
+    SelectObject(hdc, old_bm);
+    DeleteObject(hbm);
+    DeleteDC(hdc);
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width            = kAtlasW;
+    td.Height           = kAtlasH;
+    td.MipLevels        = 1;
+    td.ArraySize        = 1;
+    td.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage            = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
+
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem     = rgba.data();
+    init.SysMemPitch = kAtlasW * 4;
+
+    if (SUCCEEDED(g_dev->CreateTexture2D(&td, &init, &g_font_tex)) && g_font_tex) {
+        if (SUCCEEDED(g_dev->CreateShaderResourceView(g_font_tex, nullptr, &g_font_srv)) && g_font_srv) {
+            D3D11_SAMPLER_DESC sd{};
+            sd.Filter         = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            sd.AddressU       = D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.AddressV       = D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.AddressW       = D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.MaxLOD         = D3D11_FLOAT32_MAX;
+            if (SUCCEEDED(g_dev->CreateSamplerState(&sd, &g_font_samp)) && g_font_samp) {
+                g_atlas_ready = true;
+            }
+        }
+    }
+}
+
 bool ensure_d3d(IDXGISwapChain* sc) {
-    if (g_dev) return true;
-    if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&g_dev))) || !g_dev) return false;
+    ID3D11Device* cur_dev = nullptr;
+    if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&cur_dev))) || !cur_dev) {
+        return false;
+    }
+    if (g_dev == cur_dev && g_vs && g_ps && g_il && g_vb && g_bs && g_rs && g_ds) {
+        cur_dev->Release();
+        return true;
+    }
+    release_d3d();
+    g_dev = cur_dev;
     g_dev->GetImmediateContext(&g_ctx);
     ID3DBlob* vsb = nullptr; ID3DBlob* psb = nullptr;
-    if (FAILED(D3DCompile(g_hlsl, strlen(g_hlsl), nullptr, nullptr, nullptr, "VSMain", "vs_4_0", 0, 0, &vsb, nullptr))) return false;
-    if (FAILED(D3DCompile(g_hlsl, strlen(g_hlsl), nullptr, nullptr, nullptr, "PSMain", "ps_4_0", 0, 0, &psb, nullptr))) { vsb->Release(); return false; }
+    if (FAILED(D3DCompile(g_hlsl, strlen(g_hlsl), nullptr, nullptr, nullptr, "VSMain", "vs_4_0", 0, 0, &vsb, nullptr))) {
+        release_d3d();
+        return false;
+    }
+    if (FAILED(D3DCompile(g_hlsl, strlen(g_hlsl), nullptr, nullptr, nullptr, "PSMain", "ps_4_0", 0, 0, &psb, nullptr))) {
+        vsb->Release();
+        release_d3d();
+        return false;
+    }
     g_dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &g_vs);
     g_dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &g_ps);
-    D3D11_INPUT_ELEMENT_DESC ied[2] = {
-        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"COLOR",    0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0}
+    D3D11_INPUT_ELEMENT_DESC ied[3] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT,       0,  0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,       0,  8, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR",    0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0}
     };
-    g_dev->CreateInputLayout(ied, 2, vsb->GetBufferPointer(), vsb->GetBufferSize(), &g_il);
+    g_dev->CreateInputLayout(ied, 3, vsb->GetBufferPointer(), vsb->GetBufferSize(), &g_il);
     vsb->Release(); psb->Release();
     D3D11_BUFFER_DESC bd{};
     bd.ByteWidth = sizeof(Vertex2D) * MAX_VERTS;
@@ -434,8 +686,13 @@ bool ensure_d3d(IDXGISwapChain* sc) {
     D3D11_DEPTH_STENCIL_DESC dsd{};
     dsd.DepthEnable = FALSE;
     g_dev->CreateDepthStencilState(&dsd, &g_ds);
+    build_font_atlas();
     g_verts.reserve(4096);
-    return g_vs && g_ps && g_il && g_vb && g_bs && g_rs && g_ds;
+    if (!(g_vs && g_ps && g_il && g_vb && g_bs && g_rs && g_ds)) {
+        release_d3d();
+        return false;
+    }
+    return true;
 }
 
 void __fastcall Detour_PrePresent(void* rend) {
@@ -475,8 +732,10 @@ void __fastcall Detour_PrePresent(void* rend) {
                                 ID3D11DepthStencilState* pds = nullptr; UINT psr = 0; g_ctx->OMGetDepthStencilState(&pds, &psr);
                                 ID3D11RasterizerState* prs = nullptr; g_ctx->RSGetState(&prs);
                                 ID3D11VertexShader* pvs = nullptr; ID3D11PixelShader* pps = nullptr; ID3D11InputLayout* pil = nullptr;
+                                ID3D11ShaderResourceView* psrv = nullptr; ID3D11SamplerState* psamp = nullptr;
                                 D3D11_PRIMITIVE_TOPOLOGY ptop = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
                                 g_ctx->VSGetShader(&pvs, nullptr, nullptr); g_ctx->PSGetShader(&pps, nullptr, nullptr);
+                                g_ctx->PSGetShaderResources(0, 1, &psrv); g_ctx->PSGetSamplers(0, 1, &psamp);
                                 g_ctx->IAGetInputLayout(&pil); g_ctx->IAGetPrimitiveTopology(&ptop);
 
                                 D3D11_VIEWPORT vp{0, 0, g_sw, g_sh, 0.0f, 1.0f};
@@ -492,6 +751,8 @@ void __fastcall Detour_PrePresent(void* rend) {
                                 g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                                 g_ctx->VSSetShader(g_vs, nullptr, 0);
                                 g_ctx->PSSetShader(g_ps, nullptr, 0);
+                                if (g_font_srv)  g_ctx->PSSetShaderResources(0, 1, &g_font_srv);
+                                if (g_font_samp) g_ctx->PSSetSamplers(0, 1, &g_font_samp);
                                 g_ctx->Draw(static_cast<UINT>(g_verts.size()), 0);
 
                                 g_ctx->OMSetRenderTargets(1, &prtv, pdsv);
@@ -501,8 +762,11 @@ void __fastcall Detour_PrePresent(void* rend) {
                                 g_ctx->RSSetState(prs);
                                 g_ctx->VSSetShader(pvs, nullptr, 0);
                                 g_ctx->PSSetShader(pps, nullptr, 0);
+                                g_ctx->PSSetShaderResources(0, 1, &psrv);
+                                g_ctx->PSSetSamplers(0, 1, &psamp);
                                 g_ctx->IASetInputLayout(pil);
                                 g_ctx->IASetPrimitiveTopology(ptop);
+                                if (psrv) psrv->Release(); if (psamp) psamp->Release();
                                 if (prtv) prtv->Release(); if (pdsv) pdsv->Release();
                                 if (pbs) pbs->Release(); if (pds) pds->Release(); if (prs) prs->Release();
                                 if (pvs) pvs->Release(); if (pps) pps->Release(); if (pil) pil->Release();
@@ -569,22 +833,28 @@ void install_standalone(HMODULE h_interf, HMODULE h_game, HMODULE h_main, HMODUL
     if (!h_interf || !h_game || !h_main || !h_rend) return;
     trench::set_module_bases(reinterpret_cast<uintptr_t>(h_game));
     trench::reset_battle_state();
-    hook::install_inline(g_hk_interf_update,
-                         reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(h_interf) + RVA_INTERF_FRAME_UPDATE),
-                         reinterpret_cast<void*>(&Detour_InterfUpdate), 18);
-    hook::install_inline(g_hk_ctrltimer_tick,
-                         reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(h_main) + RVA_MAIN_CTRLTIMER_TICK),
-                         reinterpret_cast<void*>(&Detour_CtrltimerTick), 14);
+    bool ok1 = hook::install_inline_or_chain(
+        g_hk_interf_update,
+        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(h_interf) + RVA_INTERF_FRAME_UPDATE),
+        reinterpret_cast<void*>(&Detour_InterfUpdate), 18);
+    bool ok2 = hook::install_inline_or_chain(
+        g_hk_ctrltimer_tick,
+        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(h_main) + RVA_MAIN_CTRLTIMER_TICK),
+        reinterpret_cast<void*>(&Detour_CtrltimerTick), 14);
     auto* pre_present_target = reinterpret_cast<uint8_t*>(h_rend) + RVA_BASIC_RENDER_PRESENT;
     static const uint8_t kExpectedPrePresent[11] = {0x48,0x8B,0xC4, 0x57, 0x48,0x81,0xEC,0x90,0x03,0x00,0x00};
-    if (memcmp(pre_present_target, kExpectedPrePresent, sizeof(kExpectedPrePresent)) == 0) {
-        hook::install_inline(g_hk_pre_present, pre_present_target,
-                             reinterpret_cast<void*>(&Detour_PrePresent), 18);
-    } else {
+    bool ok3 = hook::install_inline_or_chain(
+        g_hk_pre_present, pre_present_target,
+        reinterpret_cast<void*>(&Detour_PrePresent), 18,
+        kExpectedPrePresent, sizeof(kExpectedPrePresent));
+    if (!ok3) {
         LOG_WARN("Standalone D3D11 overlay skipped: basic_render+0x86680 prologue mismatch");
     }
-    g_standalone_hooks.store(true);
-    LOG_INFO("gtmf-trench-dig installed in STANDALONE Single-Player mode (Alt+D active!)");
+    g_standalone_hooks.store(ok1 || ok2 || ok3);
+    LOG_INFO("gtmf-trench-dig installed in STANDALONE SP mode (interf=%d chained=%d, ct=%d chained=%d, present=%d chained=%d)",
+             ok1 ? 1 : 0, g_hk_interf_update.chained ? 1 : 0,
+             ok2 ? 1 : 0, g_hk_ctrltimer_tick.chained ? 1 : 0,
+             ok3 ? 1 : 0, g_hk_pre_present.chained ? 1 : 0);
 }
 
 void remove_standalone() {
@@ -592,6 +862,7 @@ void remove_standalone() {
     hook::remove_inline(g_hk_pre_present);
     hook::remove_inline(g_hk_ctrltimer_tick);
     hook::remove_inline(g_hk_interf_update);
+    release_d3d();
 }
 
 } // namespace sp
