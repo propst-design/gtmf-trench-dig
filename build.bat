@@ -43,8 +43,8 @@ copy /Y build\winmm.dll build\pkg\winmm.dll >nul
 copy /Y gtmf_trench.ini build\pkg\gtmf_trench.ini >nul
 copy /Y README.md build\pkg\README.md >nul
 copy /Y LICENSE build\pkg\LICENSE >nul
-if exist build\gtmf-trench-dig-v0.4.0.zip del /Q build\gtmf-trench-dig-v0.4.0.zip
-powershell -NoProfile -Command "Compress-Archive -Path 'build\pkg\*' -DestinationPath 'build\gtmf-trench-dig-v0.4.0.zip' -Force"
+if exist build\gtmf-trench-dig-v0.4.1.zip del /Q build\gtmf-trench-dig-v0.4.1.zip
+powershell -NoProfile -Command "Compress-Archive -Path 'build\pkg\*' -DestinationPath 'build\gtmf-trench-dig-v0.4.1.zip' -Force"
 if !errorlevel! neq 0 exit /b !errorlevel!
 rmdir /s /q build\pkg
 
@@ -53,5 +53,5 @@ if "%1"=="--install" (
     if not exist ..\gtmf_trench.ini copy /Y gtmf_trench.ini ..\gtmf_trench.ini >nul
     echo [OK] Deployed winmm.dll + gtmf_trench.ini to game root!
 ) else (
-    echo [OK] Built, tested, and packaged build\gtmf-trench-dig-v0.4.0.zip ^(no live install^)
+    echo [OK] Built, tested, and packaged build\gtmf-trench-dig-v0.4.1.zip ^(no live install^)
 )

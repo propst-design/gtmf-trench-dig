@@ -1,3 +1,4 @@
+#include "../src/common/game_build.h"
 #include "../src/mod/trench_dig.h"
 #include "../src/mod/trench_logic.h"
 #include "../src/common/hook.h"
@@ -249,11 +250,42 @@ int test_dig_footprint_geometry() {
     return 0;
 }
 
+int test_game_build_guard() {
+    ++g_tests_run;
+    using namespace gtmf::game_build;
+    static uint8_t img[16][0x400];
+    const size_t n = sizeof(kSupported) / sizeof(kSupported[0]);
+    auto make = [&](size_t i, uint32_t stamp) {
+        IMAGE_DOS_HEADER dos{}; dos.e_magic = IMAGE_DOS_SIGNATURE; dos.e_lfanew = 0x80;
+        IMAGE_NT_HEADERS64 nt{}; nt.Signature = IMAGE_NT_SIGNATURE; nt.FileHeader.TimeDateStamp = stamp;
+        memcpy(img[i], &dos, sizeof(dos)); memcpy(img[i] + 0x80, &nt, sizeof(nt));
+    };
+    auto find = [&](const char* name) -> const void* {
+        for (size_t i = 0; i < n; ++i) if (strcmp(kSupported[i].name, name) == 0) return img[i];
+        return nullptr;
+    };
+    for (size_t i = 0; i < n; ++i) make(i, kSupported[i].stamp);
+    CHECK(check(find).ok);
+    // Any single different module must disable the mod.
+    for (size_t i = 0; i < n; ++i) {
+        make(i, kSupported[i].stamp + 1);
+        auto r = check(find);
+        CHECK(!r.ok && strcmp(r.module, kSupported[i].name) == 0 && r.found == kSupported[i].stamp + 1);
+        make(i, kSupported[i].stamp);
+    }
+    CHECK(!check([](const char*) -> const void* { return nullptr; }).ok);
+    static const uint8_t junk[0x400] = {};
+    CHECK(pe_stamp(junk) == 0);
+    printf("  [PASS] test_game_build_guard\n");
+    return 0;
+}
+
 } // namespace
 
 int main() {
-    printf("Running gtmf-trench-dig v0.4.0 test suites...\n");
+    printf("Running gtmf-trench-dig v0.4.1 test suites...\n");
     if (test_dig_class_classification() != 0) return 1;
+    if (test_game_build_guard() != 0) return 1;
     if (test_compat_masks() != 0) return 1;
     if (test_dir8_orientation_mapping() != 0) return 1;
     if (test_heightmap_delta_subtraction() != 0) return 1;
