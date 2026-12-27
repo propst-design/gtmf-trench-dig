@@ -1,6 +1,7 @@
 #include "trench_dig.h"
 #include "trench_logic.h"
 #include "../common/log.h"
+#include "../common/unit_state.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -19,7 +20,7 @@ namespace gtmf::trench {
 
 namespace {
 
-// Verified RVAs / offsets for GRAVITECH3 ver. 6.00 (Build Sep 20 2024 16:43:17 final release, x64)
+// Verified RVAs / offsets for GRAVITECH3 6.02 (Build Dec 27 2026 00:49:33, x64)
 constexpr size_t INTERF_OFF_SELECT     = 0x270; // i_select*
 constexpr size_t INTERF_OFF_TRENCHER   = 0x2A8; // i_trencher*
 constexpr size_t INTERF_OFF_ORENDER_Q  = 0x210; // async orender/trench busy check (vt[0x70])
@@ -33,12 +34,12 @@ constexpr size_t TRENCHER_OFF_PLCMAP    = 0x1A8; // i_plcmapeff*
 constexpr size_t TRENCHER_OFF_MATMAN    = 0x1B0; // i_matman*
 constexpr size_t TRENCHER_OFF_DIVISIONS = 0x1B8; // i_divisions*
 constexpr size_t TRENCHER_OFF_GAMESPEC  = 0x1D8; // i_gamespec*
-constexpr size_t TRENCHER_OFF_ATLAS_PTR = 0x240; // loaded trenchs_map .atf header*
+constexpr size_t TRENCHER_OFF_ATLAS_PTR = 0x248; // loaded trenchs_map .atf header*
 constexpr size_t TRENCHER_OFF_GRID_BASE = 0x340; // 48*48 buckets, stride 0x40 (ptr @ +0x00, count @ +0x0C), slot stride 0x70
-constexpr size_t TRENCHER_OFF_DISABLED  = 0x25428;
+constexpr size_t TRENCHER_OFF_DISABLED  = 0x254A8;
 
-constexpr uintptr_t GAME_RVA_HM_READ_BLOCK  = 0x1C26B0; // void (block_mgr, bx, by, uint16_t* dst, uint32_t stride)
-constexpr uintptr_t GAME_RVA_HM_WRITE_BLOCK = 0x1C28C0; // void (block_mgr, bx, by, const uint16_t* src, uint32_t stride)
+constexpr uintptr_t GAME_RVA_HM_READ_BLOCK  = 0x1CB090; // void (block_mgr, bx, by, uint16_t* dst, uint32_t stride)
+constexpr uintptr_t GAME_RVA_HM_WRITE_BLOCK = 0x1CB2A0; // void (block_mgr, bx, by, const uint16_t* src, uint32_t stride)
 
 // Fallback compass angles matching adv_game.codelib .rdata 0x1FE100 / 0x1FE220 (dir8 0..7)
 constexpr float kPi = 3.14159265358979323846f;
@@ -250,8 +251,7 @@ static bool seh_query_squad(void* trencher, uint32_t unit_handle, uint32_t playe
         uint32_t side = *reinterpret_cast<uint32_t*>(du + 0x60);
         out->is_friendly = (side == player_side);
 
-        void* veh_or_gun = *reinterpret_cast<void**>(du + 0x40);
-        if (!veh_or_gun) veh_or_gun = *reinterpret_cast<void**>(du + 0x3B0);
+        void* veh_or_gun = unit_state::unit_vehicle(du);
         out->is_infantry = (veh_or_gun == nullptr);
 
         uint32_t flags3a8 = *reinterpret_cast<uint32_t*>(du + 0x3A8);
@@ -259,13 +259,11 @@ static bool seh_query_squad(void* trencher, uint32_t unit_handle, uint32_t playe
         uint32_t du_cnt  = *reinterpret_cast<uint32_t*>(du + 0x414);
 
         using GetVec_t  = const float*(__fastcall*)(void*);
-        using IsAlive_t = uint8_t(__fastcall*)(void*);
 
         // Crewed AT/field guns & armored vehicles use chassis/carriage pos & facing directly
         if (veh_or_gun != nullptr) {
             auto vvt = *reinterpret_cast<void***>(veh_or_gun);
-            auto is_ok = reinterpret_cast<IsAlive_t>(vvt[0xD0 / 8]);
-            if (is_ok(veh_or_gun) && ((flags3a8 & 1u) != 0 || du_cnt > 0)) {
+            if (unit_state::is_effective(veh_or_gun) && ((flags3a8 & 1u) != 0 || du_cnt > 0)) {
                 const float* p = reinterpret_cast<GetVec_t>(vvt[0x58 / 8])(veh_or_gun);
                 const float* d = reinterpret_cast<GetVec_t>(vvt[0x48 / 8])(veh_or_gun);
                 if (p && std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2])) {
@@ -303,8 +301,7 @@ static bool seh_query_squad(void* trencher, uint32_t unit_handle, uint32_t playe
             void* s = ptrs[i];
             if (!s) continue;
             auto svt = *reinterpret_cast<void***>(s);
-            auto is_ok = reinterpret_cast<IsAlive_t>(svt[0xD0 / 8]);
-            if (!is_ok(s)) continue;
+            if (!unit_state::is_effective(s)) continue;
             auto get_pos = reinterpret_cast<GetVec_t>(svt[0x58 / 8]);
             auto get_dir = reinterpret_cast<GetVec_t>(svt[0x48 / 8]);
             const float* p = get_pos(s);

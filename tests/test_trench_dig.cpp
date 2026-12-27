@@ -1,4 +1,5 @@
 #include "../src/common/game_build.h"
+#include "../src/common/unit_state.h"
 #include "../src/mod/trench_dig.h"
 #include "../src/mod/trench_logic.h"
 #include "../src/common/hook.h"
@@ -250,6 +251,35 @@ int test_dig_footprint_geometry() {
     return 0;
 }
 
+int test_unit_state() {
+    // Regression: +0x3B0 is the unit's LEAD element. For a rifle squad that is a soldier, which must not
+    // classify the squad as a vehicle; and vt[0xD0]/[0xD8] are type checks, never "alive".
+    using namespace gtmf::unit_state;
+    struct Obj { void** vt; float hp; };
+    struct F {
+        static uint8_t __fastcall yes(void*) { return 1; }
+        static uint8_t __fastcall no(void*) { return 0; }
+        static float __fastcall hp(void* o) { return static_cast<Obj*>(o)->hp; }
+    };
+    static void* soldier_vt[0x200 / 8] = {};
+    static void* techn_vt[0x200 / 8] = {};
+    soldier_vt[0xD0 / 8] = reinterpret_cast<void*>(&F::yes); soldier_vt[0xD8 / 8] = reinterpret_cast<void*>(&F::no);
+    techn_vt[0xD0 / 8]   = reinterpret_cast<void*>(&F::no);  techn_vt[0xD8 / 8]   = reinterpret_cast<void*>(&F::yes);
+    soldier_vt[0x180 / 8] = techn_vt[0x180 / 8] = reinterpret_cast<void*>(&F::hp);
+    Obj soldier{soldier_vt, 1.0f}, tank{techn_vt, 0.8f}, wreck{techn_vt, 0.0f};
+
+    alignas(8) uint8_t du[0x400] = {};
+    auto set = [&](size_t off, void* p) { *reinterpret_cast<void**>(du + off) = p; };
+    bool ok = unit_vehicle(du) == nullptr;
+    set(0x3B0, &soldier); ok = ok && unit_vehicle(du) == nullptr;
+    set(0x3B0, &tank);    ok = ok && unit_vehicle(du) == &tank;
+    set(0x3B0, &soldier); set(0x40, &tank); ok = ok && unit_vehicle(du) == &tank;
+    ok = ok && is_effective(&soldier) && is_effective(&tank) && !is_effective(&wreck);
+    if (!ok) { printf("  [FAIL] test_unit_state\n"); return 1; }
+    printf("  [PASS] test_unit_state\n");
+    return 0;
+}
+
 int test_game_build_guard() {
     ++g_tests_run;
     using namespace gtmf::game_build;
@@ -283,9 +313,10 @@ int test_game_build_guard() {
 } // namespace
 
 int main() {
-    printf("Running gtmf-trench-dig v0.4.1 test suites...\n");
+    printf("Running gtmf-trench-dig v0.4.2 test suites...\n");
     if (test_dig_class_classification() != 0) return 1;
     if (test_game_build_guard() != 0) return 1;
+    if (test_unit_state() != 0) return 1;
     if (test_compat_masks() != 0) return 1;
     if (test_dir8_orientation_mapping() != 0) return 1;
     if (test_heightmap_delta_subtraction() != 0) return 1;

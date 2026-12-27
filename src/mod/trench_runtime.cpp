@@ -29,9 +29,9 @@ namespace gtmf::trench_runtime {
 namespace {
 
 // Verified RVAs for GRAVITECH3 ver. 6.00 (Build Sep 20 2024 16:43:17 final release, x64)
-constexpr uintptr_t RVA_INTERF_FRAME_UPDATE  = 0x545B0; // adv_interf.codelib (18 stolen bytes)
-constexpr uintptr_t RVA_MAIN_CTRLTIMER_TICK  = 0x093B0; // base_main.codelib  (14 stolen bytes)
-constexpr uintptr_t RVA_BASIC_RENDER_PRESENT = 0x86680; // basic_render.codelib (18 stolen bytes)
+constexpr uintptr_t RVA_INTERF_FRAME_UPDATE  = 0x54C20; // adv_interf.codelib (18 stolen bytes)
+constexpr uintptr_t RVA_MAIN_CTRLTIMER_TICK  = 0x0DA80; // base_main.codelib  (16 stolen bytes: 14 would split an instruction)
+constexpr uintptr_t RVA_BASIC_RENDER_PRESENT = 0x868A0; // basic_render.codelib (18 stolen bytes)
 constexpr size_t    INTERF_OFF_CAMERA        = 0x1F8;
 constexpr size_t    OBJMAN_VT_SIM_TICK_MARK  = 0x220;
 
@@ -849,14 +849,20 @@ void install_standalone(HMODULE h_interf, HMODULE h_game, HMODULE h_main, HMODUL
     if (!h_interf || !h_game || !h_main || !h_rend) return;
     trench::set_module_bases(reinterpret_cast<uintptr_t>(h_game));
     trench::reset_battle_state();
+    static const uint8_t kExpectedInterfUpdate[18] = {0x48,0x8B,0xC4, 0x48,0x89,0x58,0x10, 0x55,0x56,0x57,
+                                                      0x41,0x54, 0x41,0x55, 0x41,0x56, 0x41,0x57};
+    static const uint8_t kExpectedCtrltimerTick[16] = {0x48,0x8B,0xC4, 0x44,0x89,0x40,0x18,
+                                                       0xF3,0x0F,0x11,0x48,0x10, 0x48,0x89,0x48,0x08};
     bool ok1 = hook::install_inline_or_chain(
         g_hk_interf_update,
         reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(h_interf) + RVA_INTERF_FRAME_UPDATE),
-        reinterpret_cast<void*>(&Detour_InterfUpdate), 18);
+        reinterpret_cast<void*>(&Detour_InterfUpdate), 18,
+        kExpectedInterfUpdate, sizeof(kExpectedInterfUpdate));
     bool ok2 = hook::install_inline_or_chain(
         g_hk_ctrltimer_tick,
         reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(h_main) + RVA_MAIN_CTRLTIMER_TICK),
-        reinterpret_cast<void*>(&Detour_CtrltimerTick), 14);
+        reinterpret_cast<void*>(&Detour_CtrltimerTick), 16,
+        kExpectedCtrltimerTick, sizeof(kExpectedCtrltimerTick));
     auto* pre_present_target = reinterpret_cast<uint8_t*>(h_rend) + RVA_BASIC_RENDER_PRESENT;
     static const uint8_t kExpectedPrePresent[11] = {0x48,0x8B,0xC4, 0x57, 0x48,0x81,0xEC,0x90,0x03,0x00,0x00};
     bool ok3 = hook::install_inline_or_chain(
@@ -864,7 +870,7 @@ void install_standalone(HMODULE h_interf, HMODULE h_game, HMODULE h_main, HMODUL
         reinterpret_cast<void*>(&Detour_PrePresent), 18,
         kExpectedPrePresent, sizeof(kExpectedPrePresent));
     if (!ok3) {
-        LOG_WARN("Standalone D3D11 overlay skipped: basic_render+0x86680 prologue mismatch");
+        LOG_WARN("Standalone D3D11 overlay skipped: basic_render+0x868A0 prologue mismatch");
     }
     g_standalone_hooks.store(ok1 || ok2 || ok3);
     LOG_INFO("gtmf-trench-dig installed in STANDALONE SP mode (interf=%d chained=%d, ct=%d chained=%d, present=%d chained=%d)",
